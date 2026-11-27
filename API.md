@@ -601,6 +601,121 @@ Ends an active call.
 ## User profiles
 Log on with `features` including `"profiles": true` and the server keeps the client informed about the users it encounters: message authors, connected members of a dispatch channel, and contacts whose status the session receives. Each user who has a profile gets an entry in an [`on_user_profiles`](#on_user_profiles) event; a user without one produces no entry, so clients should fall back to the username until a profile arrives. If a profile the client was already sent is removed, the server retracts it with an entry that has no picture fields. Profiles are push-only; there is no command to request one. Profiles fetched together arrive together, so the contact list resolving after `logon` produces a handful of events rather than one per user. The event is sent after the message it relates to, so audio is never delayed by a profile lookup. Profiles are cached per connection and refreshed as they change.
 
+## Channel users
+
+### `get_channel_users`
+Returns the users currently connected to a channel the session is logged on to, whether or not they are in the account's contact list. The reply is a snapshot of the online roster, the same population `users_online` counts; it is not the channel's full membership. Call `get_contacts` instead for the account's own contact list. Anonymous listen-only sessions are answered `not supported`.
+
+| Name | Type | Value / Description
+|---|---|---
+| `command` | string | `get_channel_users`
+| `seq` | integer | Command sequence number
+| `channel` | string | The channel whose connected users to list. Must be one of the session's channels.
+
+#### Request:
+```json
+{
+  "command": "get_channel_users",
+  "seq": 7,
+  "channel": "Baker Street"
+}
+```
+
+#### Response:
+```json
+{
+  "seq": 7,
+  "success": true,
+  "users": [
+    { "username": "sherlock", "display_name": "Sherlock Holmes" },
+    { "username": "lestrade", "display_name": "DI Lestrade", "dispatcher": true }
+  ]
+}
+```
+or
+```json
+{
+  "seq": 7,
+  "error": "channel not found"
+}
+```
+for a channel the session is not connected to.
+
+##### `users` entries
+
+| Name | Type | Value / Description
+|---|---|---
+| `username` | string | The username
+| `display_name` | string | The name to show for the user: the name set in the Zello Work console, then the profile display name, then the username
+| `dispatcher` | boolean | (optional) Present and `true` when the user is a dispatcher in this channel
+
+## Contacts
+
+### `get_contacts`
+Returns the contact list of the logged-in user as Zello delivers it: every user the account can reach and every channel it belongs to, including team channels. The list is a snapshot; call again after reconnecting or when the network's users or channels change. Anonymous and listen-only sessions have no contact list and receive `not supported`.
+
+| Name | Type | Value / Description
+|---|---|---
+| `command` | string | `get_contacts`
+| `seq` | integer | Command sequence number
+
+#### Request:
+```json
+{
+  "command": "get_contacts",
+  "seq": 5
+}
+```
+
+#### Response:
+```json
+{
+  "seq": 5,
+  "success": true,
+  "users": [
+    {
+      "username": "sherlock",
+      "display_name": "Sherlock Holmes",
+      "full_name": "Sherlock Holmes",
+      "job_title": "Consulting detective",
+      "status": "online",
+      "tags": ["Everyone", "Baker Street"]
+    },
+    {
+      "username": "watson",
+      "display_name": "watson",
+      "tags": ["Everyone"]
+    }
+  ],
+  "channels": [
+    { "name": "Baker Street", "dispatch": false, "team": true },
+    { "name": "Dispatch", "dispatch": true, "team": false },
+    { "name": "Everyone", "dispatch": false, "team": true }
+  ]
+}
+```
+
+Users are sorted by `display_name`, channels by `name`.
+
+##### `users` entries
+
+| Name | Type | Value / Description
+|---|---|---
+| `username` | string | The username
+| `display_name` | string | The name to show: the name set in the Zello Work console, then the profile display name, then the username
+| `full_name` | string | (optional) The name set in the Zello Work console
+| `job_title` | string | (optional) The job title set in the Zello Work console
+| `status` | string | (optional) Last known presence: `online`, `offline`, `away`, `busy`, `headphones` or `standby`. Absent until the server has received a status update for the user.
+| `tags` | array of strings | Names of the team channels the user belongs to
+
+##### `channels` entries
+
+| Name | Type | Value / Description
+|---|---|---
+| `name` | string | The channel name
+| `dispatch` | boolean | Whether the channel is a dispatch channel
+| `team` | boolean | Whether the channel is a team channel (derived from user tags) rather than a regular channel
+
 ## Events
 
 ### `on_channel_status`
@@ -919,6 +1034,8 @@ Indicates incoming shared location from the channel.
 |failed to send data | An error occured while trying to send stream data packet.
 |invalid audio packet | Malformed audio packet is received.
 |not a dispatch channel | A dispatch command was sent to a channel that is not configured as a dispatch channel.
+|not supported | The command needs something the session does not have, for example `get_contacts` on an anonymous or listen-only session, which has no contact list.
+|channel not found | The command names a channel the session is not connected to.
 
 
 
