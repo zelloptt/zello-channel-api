@@ -50,6 +50,10 @@ const statusListener: ZCC.SessionEvents['status'] = (status) => status.users_onl
 const endedListener: ZCC.SessionEvents['outgoing_voice_did_stop'] = (streamId, channel) =>
   `${streamId}:${channel ?? ''}`;
 const progressListener: ZCC.OutgoingMessageEvents['replay_progress'] = (sent, total) => sent / total;
+// A 1:1 message names the other party in `username` where a channel message names its channel.
+const conversationOf = (event: ZCC.TextMessageEvent): string => event.channel ?? `@${event.username}`;
+const directText: ZCC.TargetOptions & { text: string } = { username: 'watson', text: 'Come at once' };
+const directVoice: ZCC.VoiceMessageOptions = { username: 'watson' };
 const stoppedListener: ZCC.OutgoingMessageEvents['stopped'] = (result) =>
   result.stream_id === null ? 0 : Object.keys(result.streams).length;
 
@@ -66,5 +70,7 @@ describe('types/zcc.d.ts', () => {
     expect(endedListener(7, 'Front')).toBe('7:Front');
     expect(progressListener(1, 2)).toBe(0.5);
     expect(stoppedListener({ stream_id: null, streams: {} })).toBe(0);
+    expect(conversationOf({ username: 'watson', from: 'watson', message_id: 1, text: 'hi' })).toBe('@watson');
+    expect(directText.username).toBe(directVoice.username);
   });
 });
