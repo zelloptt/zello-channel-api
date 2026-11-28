@@ -400,6 +400,7 @@ A 1:1 message goes to one contact rather than to a channel, like a conversation 
 `start_stream`, `send_image`, `send_text_message`, and `send_location` take `username` in place of `channel`. A command with both `channel` and `username` goes to the channel.
 
 * The recipient must be in the account's contact list. The server learns where to deliver to from the contact's status, so a contact may be briefly `user is not ready` right after logon.
+* The recipient must be online. Messages to an offline contact fail with `user is offline`; offline delivery is not supported yet.
 * `for`, `call_id`, and `broadcast` apply to channels only and fail with `invalid request` on a 1:1 message.
 * On Zello Work, images follow the network's image setting.
 
@@ -916,6 +917,7 @@ Indicates incoming shared location from the channel.
 |not a dispatch channel | A dispatch command was sent to a channel that is not configured as a dispatch channel.
 |user not found | The `username` of a 1:1 message is not in the account's contact list.
 |user is not ready | The server does not yet know where to deliver to the `username` of a 1:1 message. Try again shortly.
+|user is offline | The `username` of a 1:1 message is offline. Offline delivery is not supported yet.
 |not supported | The network does not allow this kind of message, such as 1:1 images on a Zello Work network with images turned off.
 
 
