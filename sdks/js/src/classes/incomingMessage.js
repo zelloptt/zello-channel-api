@@ -20,6 +20,8 @@ class IncomingMessage extends Emitter {
     super();
     this.streamId = messageData.stream_id;
     this.channel = messageData.channel;
+    // a 1:1 message names the other party in place of a channel
+    this.username = messageData.username;
     this.codecDetails = Utils.parseCodedHeader(messageData.codec_header);
     this.messageDidStart = false;
     this.messageStartTime = 0;
