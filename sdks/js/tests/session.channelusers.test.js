@@ -16,7 +16,7 @@ const makeStub = () => {
     getSeq: Session.prototype.getSeq,
     sendCommand: Session.prototype.sendCommand,
     sendCommandWithCallback: Session.prototype.sendCommandWithCallback,
-    wsConnection: { send: (raw) => sent.push(JSON.parse(raw)) }
+    wsConnection: { readyState: WebSocket.OPEN, send: (raw) => sent.push(JSON.parse(raw)) }
   };
   return { stub, sent };
 };

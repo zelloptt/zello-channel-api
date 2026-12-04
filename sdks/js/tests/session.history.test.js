@@ -50,7 +50,7 @@ const makeStub = () => {
     // The real emitTo also emits an [event, id]-scoped copy; the tests only
     // assert on the plain event.
     emitTo: (name, id, ...args) => emitted.push({ name, args }),
-    wsConnection: { send: (raw) => sent.push(JSON.parse(raw)) }
+    wsConnection: { readyState: WebSocket.OPEN, send: (raw) => sent.push(JSON.parse(raw)) }
   };
   return { stub, sent, emitted };
 };
