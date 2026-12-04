@@ -223,6 +223,40 @@ session.connect()
     throw new Error(Constants.ERROR_NOT_ENOUGH_PARAMS);
   }
 
+  /**
+   * The recipient of a message: <code>{username}</code> for a 1:1 message, else <code>{channel}</code>
+   * resolved like <code>resolveChannel</code>.
+   *
+   * @param {object} options message options; <code>username</code> cannot be combined with
+   * <code>channel</code> or <code>channels</code>
+   * @return {object} <code>{username}</code> or <code>{channel}</code>
+   */
+  resolveTarget(options = {}) {
+    if (options.username === undefined) {
+      return {channel: this.resolveChannel(options.channel)};
+    }
+    if (typeof options.username !== 'string' || !options.username) {
+      throw new Error(Constants.ERROR_NOT_ENOUGH_PARAMS);
+    }
+    if (options.channel !== undefined || options.channels !== undefined) {
+      throw new Error(Constants.ERROR_USERNAME_WITH_CHANNEL);
+    }
+    return {username: options.username};
+  }
+
+  sendMessageCommand(command, options, userCallback) {
+    let target;
+    try {
+      target = this.resolveTarget(options);
+    } catch (err) {
+      if (typeof userCallback === 'function') {
+        userCallback.apply(this, [err]);
+      }
+      return Promise.reject(err);
+    }
+    return this.sendCommandWithCallback(command, Object.assign({}, options, target), userCallback);
+  }
+
   sendChannelCommand(command, options, userCallback) {
     let channel;
     try {
@@ -753,6 +787,7 @@ session.connect(function(err, result) {
    * @param {object} options Options for starting the stream
    *
    * @property {String} [options.for] Optional username to send the stream to
+   * @property {String} [options.username] Optional username to send a 1:1 stream to, in place of a channel
    *
    * @param {function} [userCallback] Callback fired when the stream is started or fails to start
    *
@@ -764,11 +799,11 @@ session.connect(function(err, result) {
    * });
    */
   startStream(options = {}, userCallback = null) {
-    return this.sendChannelCommand('start_stream', options, userCallback);
+    return this.sendMessageCommand('start_stream', options, userCallback);
   }
 
   stopStream(options = {}, userCallback = null) {
-    return this.sendChannelCommand('stop_stream', options, userCallback);
+    return this.sendMessageCommand('stop_stream', options, userCallback);
   }
 
   /**
@@ -783,6 +818,11 @@ session.connect(function(err, result) {
    *
 // use default recorder and encoder
 var outgoingMessage = session.startVoiceMessage();
+
+// send a 1:1 message to a contact instead of a channel
+var outgoingMessage = session.startVoiceMessage({
+  username: 'watson'
+});
 
 // send one message to several channels the session joined; each channel
 // reports through the message's stream_started / stream_failed events
@@ -877,6 +917,7 @@ var outgoingMessage = session.startVoiceMessage({
    *
    * @param {object} options options for outgoing image.
    * @property {String} for optional username to send this image to
+   * @property {String} username optional username to send a 1:1 image to, in place of a channel
    * @property {Boolean} preview set it to false to automatically send an image without previewing.
    *                              if set to true (default) you will need to call OutgoingImage.send() to send an image
    * @property {File} File object (optional) if provided this file is send as an image with a source 'library'
@@ -910,6 +951,7 @@ var outgoingMessage = session.startVoiceMessage({
    * @param {object} options options for outgoing text message.
    * @property {String} options.text message text
    * @property {String} [options.for] optional username to send this text message to
+   * @property {String} [options.username] optional username to send a 1:1 text message to, in place of a channel
    *
    * @param {function} [userCallback] callback that is fired on message being send or failed to be sent
    * @return {promise} promise that resolves once session successfully send a text message and rejects if
@@ -919,13 +961,17 @@ var outgoingMessage = session.startVoiceMessage({
    *   text: 'Hello Zello!',
    *   for: 'username',
    * });
+   * session.sendTextMessage({
+   *   text: 'Come at once',
+   *   username: 'watson',
+   * });
    **/
   sendTextMessage(options = {}, userCallback = null) {
-    return this.sendChannelCommand('send_text_message', options, userCallback);
+    return this.sendMessageCommand('send_text_message', options, userCallback);
   }
 
   sendLocation(options = {}, userCallback = null) {
-    return this.sendChannelCommand('send_location', options, userCallback);
+    return this.sendMessageCommand('send_location', options, userCallback);
   }
 
   /**
