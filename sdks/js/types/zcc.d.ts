@@ -43,8 +43,13 @@ declare namespace ZCC {
     tokenVersion?: string;
     /** The default channel for outgoing messages; one of `channels` when both are set. */
     channel?: string;
-    /** Every channel the session joins (Zello Work only). */
+    /**
+     * Every channel the session joins (Zello Work only). Omit both `channel` and `channels` to join
+     * every channel in the user's contact list; `Session.options.channels` then holds the server's list.
+     */
     channels?: string[];
+    /** Contact list channels to leave out when joining them all; restore a stored `Session.excludedChannels`. */
+    excludeChannels?: string[];
     listenOnly?: boolean;
     maxConnectAttempts?: number;
     connectRetryTimeoutMs?: number;
@@ -182,6 +187,10 @@ declare namespace ZCC {
     readonly options: SessionOptions & { channels: string[] };
     /** Whether every joined channel has reported a status since logon. */
     readonly channelsReady: boolean;
+    /** Set when the session joins the contact list channels and the server stopped at its per-session limit. */
+    readonly channelsTruncated: boolean;
+    /** Contact list channels the user turned off with `disconnectChannel`, sent with each logon; store it to keep them off. */
+    readonly excludedChannels: string[];
     readonly activeOutgoingMessage: OutgoingMessage | null;
     connect(callback?: Callback): Promise<unknown>;
     disconnect(): void;
@@ -211,6 +220,10 @@ declare namespace ZCC {
     playDispatchMessage(callId: number, messageId: number, channel?: string, callback?: Callback): Promise<unknown>;
     playDispatchMessage(callId: number, messageId: number, callback: Callback): Promise<unknown>;
     stopDispatchMessage(callback?: Callback): Promise<unknown>;
+    /** Connects a contact list channel; only for a session that joined its contact list channels. */
+    connectChannel(channel: string, callback?: Callback<{ channel: string }>): Promise<{ channel: string }>;
+    /** Disconnects a contact list channel; only for a session that joined its contact list channels. */
+    disconnectChannel(channel: string, callback?: Callback<{ channel: string }>): Promise<{ channel: string }>;
   }
 
   const Session: {
