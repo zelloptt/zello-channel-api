@@ -44,7 +44,9 @@ class Session extends Emitter {
   /**
    * @param {object} options session options. Options can also include <code>player</code>, <code>decoder</code>, <code>recorder</code> and <code>encoder</code> overrides.
    * <code>options.channels</code> is the list of channel names to connect to. When it is omitted, the session connects to <code>options.channel</code> only and stores that name as a one-item list.
+   * When both are omitted, the session connects to every channel in the user's contact list, and <code>options.channels</code> holds the server's list from each logon (see <code>channelsTruncated</code>). A listen-only session must name its channels.
    * <code>options.channel</code> is the default channel for outgoing messages. It must be a channel name, and one of <code>options.channels</code> when both are set. When <code>options.channels</code> is set and <code>options.channel</code> is omitted, there is no default until the caller sets one.
+   * <code>options.excludeChannels</code> lists contact list channels such a session leaves out, the ones the user turned off with <code>disconnectChannel</code>; the session keeps the list in <code>excludedChannels</code> for the app to store.
    * <code>options.muteIncomingAudio</code> keeps incoming voice messages silent while still raising their events, for a session that only sends.
    * @return {ZCC.Session} <code>ZCC.Session</code> instance
    **/
@@ -60,6 +62,15 @@ class Session extends Emitter {
       noPersistentPlayer: false,
       muteIncomingAudio: false
     }, options);
+    // Without channel or channels the server picks the channels at each logon.
+    this.joinContactListChannels = options.channel === undefined && options.channels === undefined;
+    this.channelsTruncated = false;
+    this.logonChannelsPending = false;
+    // The contact list channels the user turned off, sent with each logon so a
+    // reconnect does not join them again.
+    this.excludedChannels = Array.isArray(options.excludeChannels)
+      ? options.excludeChannels.filter(isChannelName)
+      : [];
     Object.assign(this.options, Session.prepareChannels(this.options));
     this.callbacks = {};
     this.wsConnection = null;
@@ -108,7 +119,7 @@ class Session extends Emitter {
   }
 
   get channelConfigurationError() {
-    return this.channelConfigurationErrors.size === this.options.channels.length;
+    return this.options.channels.length > 0 && this.channelConfigurationErrors.size === this.options.channels.length;
   }
 
   /**
@@ -128,6 +139,9 @@ class Session extends Emitter {
    * @return {Boolean}
    */
   get channelsReady() {
+    if (this.logonChannelsPending) {
+      return false;
+    }
     return this.options.channels.every((channel) => this.channelStatuses[channel] !== undefined);
   }
 
@@ -179,6 +193,13 @@ session.connect()
     }
     const channel = options.channel;
     const channels = options.channels;
+    if (channels === undefined && channel === undefined) {
+      // The server joins the user's contact list channels; a listen-only session has none.
+      if (options.listenOnly) {
+        throw new Error(Constants.ERROR_NOT_ENOUGH_PARAMS);
+      }
+      return {channel: undefined, channels: []};
+    }
     if (channels === undefined) {
       if (!channel) {
         throw new Error(Constants.ERROR_NOT_ENOUGH_PARAMS);
@@ -463,9 +484,16 @@ session.connect(function(err, result) {
     let dfd = Promise.defer();
     let params = {
       'command': 'logon',
-      'seq': this.getSeq(),
-      'channels': this.options.channels.slice()
+      'seq': this.getSeq()
     };
+    if (this.joinContactListChannels) {
+      this.logonChannelsPending = true;
+      if (this.excludedChannels.length > 0) {
+        params.exclude_channels = this.excludedChannels.slice();
+      }
+    } else {
+      params.channels = this.options.channels.slice();
+    }
 
     if (refreshToken) {
       params.refresh_token = refreshToken;
@@ -501,6 +529,16 @@ session.connect(function(err, result) {
     this.log(`Logging in as ${this.options.username}`);
 
     let callback = (err, data) => {
+      if (this.joinContactListChannels) {
+        this.logonChannelsPending = false;
+        if (!err && Array.isArray(data.channels)) {
+          this.options.channels = data.channels.slice();
+          this.channelsTruncated = !!data.channels_truncated;
+        }
+        if (this.channelsReady) {
+          this.settleChannelsReady();
+        }
+      }
       if (err) {
         dfd.reject(err);
         return;
@@ -1043,6 +1081,86 @@ var outgoingMessage = session.startVoiceMessage({
       {},
       userCallback
     );
+  }
+
+  /**
+   * Connects a channel of the user's contact list, like the power button of the Zello apps.
+   * Only a session that joined its contact list channels (one created without
+   * <code>options.channel</code> and <code>options.channels</code>) can do this. On success the
+   * channel joins <code>options.channels</code> and leaves <code>excludedChannels</code>, and its
+   * status arrives as a <code>status</code> event.
+   *
+   * @param {String} channel name of the contact list channel to connect.
+   * @param {function} [userCallback] callback that is fired on the channel connecting or an error.
+   * @return {promise} promise that resolves with <code>{success, channel}</code>, the channel name as
+   *                   the contact list spells it, and rejects on error: <code>'channel not found'</code>
+   *                   for a channel the contact list does not have, <code>'channels limit exceeded'</code>
+   *                   when the session holds as many channels as the server allows, and
+   *                   <code>'not supported'</code> for a session that named its channels.
+   * @example
+   *
+   session.connectChannel('Night Shift');
+   **/
+  connectChannel(channel, userCallback = null) {
+    return this.sendChannelConnectionCommand('connect_channel', channel, userCallback);
+  }
+
+  /**
+   * Disconnects a channel of the user's contact list, like the power button of the Zello apps.
+   * Only a session that joined its contact list channels can do this. On success the channel
+   * leaves <code>options.channels</code>, joins <code>excludedChannels</code> so later logons leave it
+   * out, and the session stops receiving it. Channels the network
+   * keeps connected (team channels by default) fail with <code>'channel cannot be disconnected'</code>;
+   * <code>get_contacts</code> reports them with <code>can_disconnect: false</code>.
+   *
+   * @param {String} channel name of the contact list channel to disconnect.
+   * @param {function} [userCallback] callback that is fired on the channel disconnecting or an error.
+   * @return {promise} promise that resolves with <code>{success, channel}</code> and rejects on error.
+   * @example
+   *
+   session.disconnectChannel('Night Shift');
+   **/
+  disconnectChannel(channel, userCallback = null) {
+    return this.sendChannelConnectionCommand('disconnect_channel', channel, userCallback);
+  }
+
+  sendChannelConnectionCommand(command, channel, userCallback) {
+    return this.sendCommandWithCallback(command, {channel: channel}, (err, data) => {
+      if (!err) {
+        const name = (data && typeof data.channel === 'string') ? data.channel : channel;
+        this.setChannelConnected(name, command === 'connect_channel');
+      }
+      if (typeof userCallback === 'function') {
+        userCallback.apply(this, err ? [err] : [null, data]);
+      }
+    });
+  }
+
+  // setChannelConnected keeps options.channels and excludedChannels in step with
+  // connect_channel and disconnect_channel. A disconnected channel forgets its
+  // status, so connecting it again waits for a fresh one.
+  setChannelConnected(channel, connected) {
+    const key = channel.toLowerCase();
+    const same = (name) => name.toLowerCase() === key;
+    const channels = this.options.channels.filter((name) => !same(name));
+    this.excludedChannels = this.excludedChannels.filter((name) => !same(name));
+    if (connected) {
+      channels.push(channel);
+    } else {
+      this.excludedChannels.push(channel);
+      Object.keys(this.channelStatuses).filter(same).forEach((name) => {
+        delete this.channelStatuses[name];
+      });
+      this.channelConfigurationErrors.forEach((name) => {
+        if (same(name)) {
+          this.channelConfigurationErrors.delete(name);
+        }
+      });
+    }
+    this.options.channels = channels;
+    if (this.channelsReady) {
+      this.settleChannelsReady();
+    }
   }
 
   sendCommandWithCallback(command, options, userCallback = null) {
