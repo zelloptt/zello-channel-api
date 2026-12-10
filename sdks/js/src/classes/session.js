@@ -323,7 +323,8 @@ session.connect(function(err, result) {
       })
       .catch((err) => {
         const leaving = this.disconnectRequested;
-        this.disconnect(); // this prevents reconnect on ws.close event
+        // closes the failed socket without cancelling the retries left
+        this.closeConnection();
         if (this.connectAttempts && !leaving) {
           this.clearExistingReconnectTimeout();
           this.reconnectTimeout = setTimeout(() => {
@@ -396,6 +397,10 @@ session.connect(function(err, result) {
          * @param {string} error Error description
          */
         this.emit(Constants.EVENT_SESSION_CONNECTION_LOST, closeEvent.reason);
+        // a listener may have called disconnect()
+        if (this.disconnectRequested) {
+          return;
+        }
         this.clearExistingReconnectTimeout();
         this.reconnectTimeout = setTimeout(() => {
           this.connectOrReconnect(null, true);
@@ -524,6 +529,12 @@ session.connect(function(err, result) {
    */
   disconnect() {
     this.disconnectRequested = true;
+    this.closeConnection();
+  }
+
+  // closeConnection tears the connection down without cancelling the session,
+  // so a failed attempt keeps the retries it has left.
+  closeConnection() {
     // A reconnect armed by a dropped socket would otherwise outlive this
     // call and open a socket nobody asked for.
     this.clearExistingReconnectTimeout();

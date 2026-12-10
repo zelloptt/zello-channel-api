@@ -896,4 +896,48 @@ describe('Session socket lifecycle', () => {
     session.disconnect();
     expect(session.reconnectTimeout).toBeNull();
   });
+
+  it('keeps retrying until an attempt succeeds', async () => {
+    const session = connected(WebSocket.CLOSED);
+    session.connectRetryTimeoutMs = 1;
+    let attempts = 0;
+    session.doConnect = () => (++attempts < 3 ? Promise.reject('WebSocket error') : Promise.resolve());
+    session.doLogon = () => Promise.resolve({ success: true });
+    session.startHeartbeat = () => {};
+    const done = jest.fn();
+    session.connect(done);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(attempts).toBe(3);
+    expect(done).toHaveBeenCalledWith(null, { success: true });
+  });
+
+  it('does not reconnect when a connection lost listener disconnects', () => {
+    const RealWebSocket = global.WebSocket;
+    let socket;
+    global.WebSocket = function () {
+      socket = Object.assign(fakeSocket(RealWebSocket.CONNECTING), { listeners: {} });
+      socket.addEventListener = (type, listener) => {
+        socket.listeners[type] = listener;
+      };
+      return socket;
+    };
+    Object.assign(global.WebSocket, { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 });
+    jest.useFakeTimers();
+    try {
+      const session = connected(RealWebSocket.CLOSED);
+      session.connectOrReconnect = jest.fn();
+      session.on(Constants.EVENT_SESSION_CONNECTION_LOST, () => session.disconnect());
+      // the deferred settles at once; only its callbacks wait on Q's scheduler
+      session.doConnect();
+      socket.listeners.open();
+      socket.readyState = RealWebSocket.CLOSED;
+      socket.listeners.close({ reason: 'gone' });
+      jest.advanceTimersByTime(60000);
+      expect(session.connectOrReconnect).not.toHaveBeenCalled();
+      expect(session.reconnectTimeout).toBeNull();
+    } finally {
+      jest.useRealTimers();
+      global.WebSocket = RealWebSocket;
+    }
+  });
 });
