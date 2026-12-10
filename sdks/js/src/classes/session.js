@@ -1096,7 +1096,9 @@ var outgoingMessage = session.startVoiceMessage({
    *                   the contact list spells it, and rejects on error: <code>'channel not found'</code>
    *                   for a channel the contact list does not have, <code>'channels limit exceeded'</code>
    *                   when the session holds as many channels as the server allows, and
-   *                   <code>'not supported'</code> for a session that named its channels.
+   *                   <code>'not supported'</code> for a session that named its channels. After
+   *                   <code>'connection timeout'</code> the change may still go through without updating
+   *                   <code>options.channels</code>; call again to learn the outcome.
    * @example
    *
    session.connectChannel('Night Shift');
@@ -1116,6 +1118,9 @@ var outgoingMessage = session.startVoiceMessage({
    * @param {String} channel name of the contact list channel to disconnect.
    * @param {function} [userCallback] callback that is fired on the channel disconnecting or an error.
    * @return {promise} promise that resolves with <code>{success, channel}</code> and rejects on error.
+   *                   After <code>'connection timeout'</code> the change may still go through without
+   *                   updating <code>options.channels</code> or <code>excludedChannels</code>; call again
+   *                   to learn the outcome.
    * @example
    *
    session.disconnectChannel('Night Shift');

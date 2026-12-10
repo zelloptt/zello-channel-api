@@ -244,7 +244,7 @@ Disconnects a channel of the contact list. Disconnecting a channel that isn't co
 | `channel cannot be disconnected` | `disconnect_channel` only: the channel stays connected (`can_disconnect` is false)
 | `channels limit exceeded` | `connect_channel` only: the session already holds as many channels as the per-session limit
 | `channel is busy` | The opposite command for the same channel is still in progress
-| `connection timeout` | The server didn't confirm the change in time. The session treats the channel as unchanged; send the command again to settle it
+| `connection timeout` | The server didn't confirm the change in time. The change may still complete after this error, so the channel's state is unknown until you check it. Send the command again, which succeeds at once if the change went through, or check `connected` in [`get_contacts`](#get_contacts)
 
 
 ## Streaming voice messages
