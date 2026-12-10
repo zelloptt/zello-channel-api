@@ -62,6 +62,8 @@ Authenticates the client and connects to channels. This must be the first comman
 
 Connecting to multiple channels (up to 100) is currently supported for Zello Work only.
 
+A Zello Work user can omit `channels` to connect to every channel in their contact list: the channels and team channels [`get_contacts`](#get_contacts) lists, except channels the user turned off in another Zello app. Channels that can't be turned off are always joined (see [Connecting and disconnecting channels](#connecting-and-disconnecting-channels)). The response lists the channels the session joined. If the user has more channels than the per-session limit, the session joins the first ones and the response sets `channels_truncated`. Each logon resolves the list again, so a reconnect picks up channels added or removed since. An empty `channels` list connects to no channels. Listen-only and anonymous sessions must name their channels.
+
 #### Attributes
 
 | Name            | Type | Value / Description
@@ -72,7 +74,8 @@ Connecting to multiple channels (up to 100) is currently supported for Zello Wor
 | `refresh_token` | string | (Zello Friends and Family only) API refresh token. If omitted `auth_token ` is required. See [Authentication](#authentication).
 | `username`      | string | (optional for Zello Friends and Family) Username to logon with. If not provided the client will connect anonymously. See [Authentication](#authentication).
 | `password`      | string | (optional for Zello Friends and Family) Password to logon with. Required if username is provided.
-| `channels`      | array of strings | The list of names of the channels to connect to. 
+| `channels`      | array of strings | The list of names of the channels to connect to. (optional for Zello Work users) Omit to connect to every channel in the user's contact list.
+| `exclude_channels` | array of strings | (optional; Zello Work only) Contact list channels to leave out when `channels` is omitted, matched ignoring case. Ignored when `channels` is given. Channels that can't be turned off are joined anyway.
 | `listen_only`   | boolean | (optional; supported on Zello Friends and Family only) Set to `true` to connect in listen-only mode.
 | `version`       | string | (optional) Client version string. If not provided, the server will use the Channel API server version.
 | `platform_type` | string | (optional) Client platform type, any string
@@ -100,9 +103,16 @@ Connecting to multiple channels (up to 100) is currently supported for Zello Wor
 ```json
 {
   "seq": 1,
-  "success": true
+  "success": true,
+  "channels": ["Baker Street 221B", "Reichenbach Falls"]
 }
 ```
+
+| Name                 | Type | Value / Description
+|----------------------|---|---
+| `channels`           | array of strings | The channels the session joined
+| `channels_truncated` | boolean | (optional) Present and `true` when `channels` was omitted and the user has more channels than the per-session limit
+
 or
 
 ```json
@@ -153,6 +163,88 @@ A successful response includes `refresh_token` which can be used to quickly reco
 | `not authorized` | The logon fails due to invalid credentials
 | `internal server error` | There are any unexpected server side failures; an immediate retry may or may not succeed
 | `channels limit exceeded` | The list of channels supplied is longer than supported by the API. 
+
+
+## Connecting and disconnecting channels
+
+A session that logged on without `channels` can turn the channels of the user's contact list on and off, like the power button in the Zello apps. Connecting a channel joins the session to it, and its status arrives as an [`on_channel_status`](#on_channel_status) event. Disconnecting it stops the session receiving it. The server doesn't remember the change: the next logon joins the contact list channels again. To keep channels off, the client stores the ones it disconnected and sends them as `exclude_channels` with each logon, like the Zello desktop app keeps them in its settings. A session that named its channels gets `not supported` from both commands.
+
+Some channels stay connected. A channel whose network settings set no disconnect or hide the power button can't be turned off, and team channels can't by default. [`get_contacts`](#get_contacts) reports each channel with `connected` and `can_disconnect`.
+
+### `connect_channel`
+
+Connects a channel of the contact list. Connecting a channel that is already connected succeeds without a change.
+
+#### Attributes
+
+| Name | Type | Value / Description
+|---|---|---
+| `command` | string | `connect_channel`
+| `seq` | integer | Command sequence number
+| `channel` | string | The channel name, matched against the contact list ignoring case
+
+#### Request:
+```json
+{
+  "command": "connect_channel",
+  "seq": 3,
+  "channel": "night shift"
+}
+```
+
+#### Response:
+
+`channel` is the name as the contact list spells it.
+
+```json
+{
+  "seq": 3,
+  "success": true,
+  "channel": "Night Shift"
+}
+```
+
+### `disconnect_channel`
+
+Disconnects a channel of the contact list. Disconnecting a channel that isn't connected succeeds without a change.
+
+#### Attributes
+
+| Name | Type | Value / Description
+|---|---|---
+| `command` | string | `disconnect_channel`
+| `seq` | integer | Command sequence number
+| `channel` | string | The channel name, matched against the contact list ignoring case
+
+#### Request:
+```json
+{
+  "command": "disconnect_channel",
+  "seq": 4,
+  "channel": "Night Shift"
+}
+```
+
+#### Response:
+```json
+{
+  "seq": 4,
+  "success": true,
+  "channel": "Night Shift"
+}
+```
+
+#### Response error codes
+
+| Value | Description
+|---|---
+| `not supported` | The session named its channels at logon
+| `not enough params` | `channel` is missing or empty
+| `channel not found` | The contact list has no channel by that name
+| `channel cannot be disconnected` | `disconnect_channel` only: the channel stays connected (`can_disconnect` is false)
+| `channels limit exceeded` | `connect_channel` only: the session already holds as many channels as the per-session limit
+| `channel is busy` | The opposite command for the same channel is still in progress
+| `connection timeout` | The server didn't confirm the change in time. The change may still complete after this error, so the channel's state is unknown until you check it. Send the command again, which succeeds at once if the change went through, or check `connected` in [`get_contacts`](#get_contacts)
 
 
 ## Streaming voice messages
