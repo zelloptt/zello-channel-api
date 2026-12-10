@@ -56,6 +56,7 @@ declare namespace ZCC {
     platformName?: string;
     platformType?: string;
     language?: string;
+    /** Logon feature flags, such as `transcriptions` or `direct_messages` (deliver 1:1 messages). */
     features?: Record<string, boolean>;
     clientPing?: { intervalMs: number; consecutiveMissedPongsThreshold: number };
     enableLogging?: boolean;
@@ -82,7 +83,10 @@ declare namespace ZCC {
 
   interface StreamStartData {
     stream_id: number;
-    channel: string;
+    /** The channel; absent on a 1:1 message, which names the other party in `username`. */
+    channel?: string;
+    /** The other party of a 1:1 message; delivered when the session requests the `direct_messages` feature. */
+    username?: string;
     from: string;
     for?: string | false;
     call_id?: number;
@@ -92,7 +96,10 @@ declare namespace ZCC {
   }
 
   interface TextMessageEvent {
-    channel: string;
+    /** The channel; absent on a 1:1 message, which names the other party in `username`. */
+    channel?: string;
+    /** The other party of a 1:1 message; delivered when the session requests the `direct_messages` feature. */
+    username?: string;
     from: string;
     for?: string | false;
     message_id: number;
@@ -101,7 +108,10 @@ declare namespace ZCC {
   }
 
   interface LocationEvent {
-    channel: string;
+    /** The channel; absent on a 1:1 message, which names the other party in `username`. */
+    channel?: string;
+    /** The other party of a 1:1 message; delivered when the session requests the `direct_messages` feature. */
+    username?: string;
     from: string;
     for?: string | false;
     message_id: number;
@@ -149,6 +159,8 @@ declare namespace ZCC {
 
   interface TargetOptions {
     channel?: string;
+    /** Send a 1:1 message to this contact instead of a channel; not combined with `channel`. */
+    username?: string;
     for?: string;
     call_id?: number;
     broadcast?: boolean;
@@ -178,9 +190,11 @@ declare namespace ZCC {
     /** Resolves with `channelsReady` once every channel reports, on timeout, or on disconnect. */
     whenChannelsReady(timeoutMs?: number): Promise<boolean>;
     resolveChannel(explicitChannel?: string): string;
+    /** `{username}` for a 1:1 message, else `{channel}` resolved like `resolveChannel`. */
+    resolveTarget(options?: { channel?: string; channels?: string[]; username?: string }): { channel: string } | { username: string };
     startVoiceMessage(options?: VoiceMessageOptions, callback?: Callback<VoiceMessageStartResult>): OutgoingMessage;
     startStream(options: StreamStartOptions, callback?: Callback<StreamStartResult>): Promise<StreamStartResult>;
-    stopStream(options: { stream_id: number; channel?: string }, callback?: Callback): Promise<unknown>;
+    stopStream(options: { stream_id: number; channel?: string; username?: string }, callback?: Callback): Promise<unknown>;
     sendBinary(packet: Uint8Array): void;
     sendTextMessage(options: TargetOptions & { text: string }, callback?: Callback): Promise<unknown>;
     sendLocation(
@@ -215,6 +229,7 @@ declare namespace ZCC {
     callId?: number;
     broadcast?: boolean;
     talkPriority?: number;
+    /** Send a 1:1 message to this contact instead of a channel; not combined with `channel` or `channels`. */
     username?: string;
     retransmissionInterval?: number;
     retransmissionDuration?: number;
@@ -236,7 +251,7 @@ declare namespace ZCC {
     mediaConstraints?: MediaStreamConstraints;
   }
 
-  /** Per channel: the stream the server opened, or why it refused. */
+  /** Per channel (by username for a 1:1 message): the stream the server opened, or why it refused. */
   type ChannelStreamResults = Record<string, { stream_id: number; error?: unknown } | { error: unknown }>;
 
   interface VoiceMessageStartResult {
@@ -252,6 +267,7 @@ declare namespace ZCC {
   }
 
   interface OutgoingStream {
+    /** The channel, or the username of a 1:1 message. */
     channel: string;
     streamId: number;
     packetId: number;
@@ -278,7 +294,9 @@ declare namespace ZCC {
 
   interface IncomingMessage extends Emitter {
     readonly streamId: number;
-    readonly channel: string;
+    /** Absent on a 1:1 message, which sets `username` instead. */
+    readonly channel?: string;
+    readonly username?: string;
     readonly instanceId: string;
     readonly options: { messageData: StreamStartData; sampleRate?: number } & Record<string, unknown>;
     readonly isPlaybackComplete?: boolean;
@@ -296,6 +314,8 @@ declare namespace ZCC {
 
   interface ImageOptions {
     channel?: string;
+    /** Send a 1:1 image to this contact instead of a channel; not combined with `channel`. */
+    username?: string;
     for?: string;
     /** Set to false to send without previewing. */
     preview?: boolean;
@@ -303,7 +323,10 @@ declare namespace ZCC {
   }
 
   interface ImageEventData {
-    channel: string;
+    /** The channel; absent on a 1:1 message, which names the other party in `username`. */
+    channel?: string;
+    /** The other party of a 1:1 message; delivered when the session requests the `direct_messages` feature. */
+    username?: string;
     from: string;
     for?: string | false;
     message_id: number;
@@ -318,7 +341,9 @@ declare namespace ZCC {
   }
 
   interface IncomingImage extends Emitter {
-    readonly channel: string;
+    /** Absent on a 1:1 image, which sets `username` instead. */
+    readonly channel?: string;
+    readonly username?: string;
     readonly instanceId: number;
     readonly messageData: ImageEventData;
   }

@@ -836,3 +836,90 @@ describe('OutgoingMessage to several channels', () => {
     expect(encoder.destroy).toHaveBeenCalled();
   });
 });
+
+describe('1:1 messages', () => {
+  const session = () => bareSession({ channels: ['Front', 'Back'], channel: 'Back' });
+
+  it('sends text and locations to a username without a channel', () => {
+    const s = session();
+    s.sendTextMessage({ text: 'Come at once', username: 'watson' });
+    s.sendLocation({ latitude: 51.5, longitude: -0.15, username: 'watson' });
+
+    expect(s.sent[0]).toMatchObject({ command: 'send_text_message', username: 'watson', text: 'Come at once' });
+    expect(s.sent[1]).toMatchObject({ command: 'send_location', username: 'watson' });
+    s.sent.forEach((params) => expect(params).not.toHaveProperty('channel'));
+  });
+
+  it('rejects a username combined with a channel', async () => {
+    const s = session();
+    const onText = jest.fn();
+    await expect(s.sendTextMessage({ text: 'hi', username: 'watson', channel: 'Front' }, onText))
+      .rejects.toThrow(Constants.ERROR_USERNAME_WITH_CHANNEL);
+    expect(onText).toHaveBeenCalledWith(expect.any(Error));
+    expect(() => s.resolveTarget({ username: 'watson', channels: ['Front'] }))
+      .toThrow(Constants.ERROR_USERNAME_WITH_CHANNEL);
+    expect(() => s.resolveTarget({ username: '' })).toThrow(Constants.ERROR_NOT_ENOUGH_PARAMS);
+    expect(s.sent).toEqual([]);
+  });
+
+  it('starts and stops a voice message to a username', async () => {
+    setSdk({ OutgoingMessage: OutgoingMessage });
+    const s = Object.assign(session(), {
+      startStream: jest.fn(() => Promise.resolve({ stream_id: 7 })),
+      stopStream: jest.fn(() => Promise.resolve({}))
+    });
+    const message = new OutgoingMessage(s, {
+      username: 'watson',
+      autoStart: false,
+      recorder: false,
+      encoder: false
+    });
+    const started = jest.fn();
+    message.on(Constants.EVENT_STREAM_STARTED, started);
+
+    const result = await message.start();
+    expect(s.startStream.mock.calls[0][0]).toMatchObject({ username: 'watson', type: 'audio' });
+    expect(s.startStream.mock.calls[0][0]).not.toHaveProperty('channel');
+    expect(result).toEqual({ stream_id: 7, streams: { watson: { stream_id: 7 } } });
+    expect(started).toHaveBeenCalledWith('watson', 7);
+
+    await message.stop();
+    expect(s.stopStream).toHaveBeenCalledWith({ stream_id: 7, username: 'watson' });
+  });
+
+  it('sends an image to a username', () => {
+    const image = Object.create(OutgoingImage.prototype);
+    image.instanceOptions = { username: 'watson' };
+    image.options = { username: 'watson' };
+    image.thumbnailData = new Uint8Array([1]);
+    image.fullImageData = new Uint8Array([2]);
+    image.fullImageWidth = 1;
+    image.fullImageHeight = 1;
+    image.source = 'library';
+    image.session = session();
+    image.send();
+
+    expect(image.session.sent[0]).toMatchObject({ command: 'send_image', username: 'watson' });
+    expect(image.session.sent[0]).not.toHaveProperty('channel');
+  });
+
+  it('exposes the other party of incoming 1:1 voice and images', () => {
+    setSdk({ IncomingImage: IncomingImage });
+    const s = new Session(Object.assign({ channels: ['Front', 'Back'] }, credentials));
+    let image;
+    s.on(Constants.EVENT_INCOMING_IMAGE, (incoming) => {
+      image = incoming;
+    });
+    s.jsonDataHandler({ command: 'on_image', username: 'watson', from: 'watson', message_id: 3, type: 'jpeg' });
+
+    expect(image.username).toBe('watson');
+    expect(image.channel).toBeUndefined();
+
+    const message = new IncomingMessage(
+      { stream_id: 4, username: 'watson', from: 'watson', codec_header: codecHeader },
+      { options: {}, log: () => {} }
+    );
+    expect(message.username).toBe('watson');
+    expect(message.channel).toBeUndefined();
+  });
+});
