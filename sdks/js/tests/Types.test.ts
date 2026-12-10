@@ -37,6 +37,17 @@ const describeSession = (session: ZCC.Session): Promise<string[]> =>
     .whenChannelsReady(4000)
     .then((ready: boolean) => (ready ? session.options.channels : []));
 
+const contactNames = (session: ZCC.Session): Promise<string[]> =>
+  session
+    .getContacts()
+    .then(({ users, channels }) => [
+      ...users.map((u: ZCC.ContactUser) => `${u.display_name}:${u.status ?? 'unknown'}`),
+      ...channels.filter((c) => c.team || c.dispatch).map((c) => c.name)
+    ]);
+const dispatchers = (session: ZCC.Session): Promise<string[]> =>
+  session.getChannelUsers('Front').then(({ users }) => users.filter((u) => u.dispatcher).map((u) => u.username));
+const onChannelUsers: ZCC.Callback<ZCC.ChannelUsersResult> = (err, result) => (err ? 0 : result?.users.length);
+
 const onStart: ZCC.Callback<ZCC.VoiceMessageStartResult> = (err, result) => {
   if (!err && result) {
     const accepted: number = result.stream_id;
@@ -62,6 +73,9 @@ describe('types/zcc.d.ts', () => {
     expect(typeof voiceOptionsFor).toBe('function');
     expect(typeof describeSession).toBe('function');
     expect(typeof onStart).toBe('function');
+    expect(typeof contactNames).toBe('function');
+    expect(typeof dispatchers).toBe('function');
+    expect(onChannelUsers(null, { users: [{ username: 'sam', display_name: 'Sam' }] })).toBe(1);
     expect(statusListener({ command: 'on_channel_status', channel: 'Front', status: 'online', users_online: 3 })).toBe(3);
     expect(endedListener(7, 'Front')).toBe('7:Front');
     expect(progressListener(1, 2)).toBe(0.5);

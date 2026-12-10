@@ -147,6 +147,39 @@ declare namespace ZCC {
     messages?: DispatchMessage[];
   }
 
+  type PresenceStatus = 'online' | 'offline' | 'away' | 'busy' | 'headphones' | 'standby';
+
+  interface ContactUser {
+    username: string;
+    display_name: string;
+    full_name?: string;
+    job_title?: string;
+    /** Absent until the server has received a status update for the user. */
+    status?: PresenceStatus;
+    tags: string[];
+  }
+
+  interface ContactChannel {
+    name: string;
+    dispatch: boolean;
+    team: boolean;
+  }
+
+  interface ContactsResult {
+    users: ContactUser[];
+    channels: ContactChannel[];
+  }
+
+  interface ChannelUser {
+    username: string;
+    display_name: string;
+    dispatcher?: boolean;
+  }
+
+  interface ChannelUsersResult {
+    users: ChannelUser[];
+  }
+
   interface TargetOptions {
     channel?: string;
     for?: string;
@@ -197,6 +230,10 @@ declare namespace ZCC {
     playDispatchMessage(callId: number, messageId: number, channel?: string, callback?: Callback): Promise<unknown>;
     playDispatchMessage(callId: number, messageId: number, callback: Callback): Promise<unknown>;
     stopDispatchMessage(callback?: Callback): Promise<unknown>;
+    /** The logged-in user's contact list; refused for anonymous and listen-only sessions. */
+    getContacts(callback?: Callback<ContactsResult>): Promise<ContactsResult>;
+    /** The users connected to a joined channel; defaults to the `channel` option. */
+    getChannelUsers(channel?: string | null, callback?: Callback<ChannelUsersResult>): Promise<ChannelUsersResult>;
   }
 
   const Session: {
