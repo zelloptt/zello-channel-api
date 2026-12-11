@@ -16,6 +16,8 @@ const makeStub = () => {
     getSeq: Session.prototype.getSeq,
     sendCommand: Session.prototype.sendCommand,
     sendCommandWithCallback: Session.prototype.sendCommandWithCallback,
+    sendChannelCommand: Session.prototype.sendChannelCommand,
+    resolveChannel: Session.prototype.resolveChannel,
     wsConnection: { send: (raw) => sent.push(JSON.parse(raw)) }
   };
   return { stub, sent };
@@ -77,5 +79,17 @@ describe('getChannelUsers', () => {
       done();
     });
     respond(stub, 1, roster);
+  });
+
+  test('refuses without a channel, before sending anything', async () => {
+    const { stub, sent } = makeStub();
+    stub.options = {};
+    const callback = jest.fn();
+
+    const promise = Session.prototype.getChannelUsers.call(stub, null, callback);
+
+    await expect(promise).rejects.toThrow('Not enough parameters');
+    expect(callback).toHaveBeenCalledWith(expect.any(Error));
+    expect(sent).toEqual([]);
   });
 });

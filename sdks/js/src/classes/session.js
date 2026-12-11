@@ -940,10 +940,7 @@ var outgoingMessage = session.startVoiceMessage({
    * });
    **/
   getChannelUsers(channel = null, userCallback = null) {
-    const options = {
-      channel: channel || this.options.channel
-    };
-    return this.sendCommandWithCallback('get_channel_users', options, userCallback);
+    return this.sendChannelCommand('get_channel_users', { channel }, userCallback);
   }
 
   /**
