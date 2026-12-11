@@ -76,6 +76,8 @@ declare namespace ZCC {
     images_supported?: boolean;
     texting_supported?: boolean;
     locations_supported?: boolean;
+    /** Channel history can be read with `getHistory`. Zello Work only. */
+    history_supported?: boolean;
     error?: string;
     error_type?: string;
   }
@@ -147,6 +149,62 @@ declare namespace ZCC {
     messages?: DispatchMessage[];
   }
 
+  interface HistoryMessageBase {
+    message_id: number;
+    from: string;
+    /** Unix timestamp in seconds. */
+    ts: number;
+    for?: string;
+  }
+
+  type HistoryMessage =
+    | (HistoryMessageBase & {
+        type: 'audio';
+        packet_duration: number;
+        playable: boolean;
+        transcription?: string;
+        language?: string;
+      })
+    | (HistoryMessageBase & { type: 'text'; text: string })
+    | (HistoryMessageBase & {
+        type: 'image';
+        width: number;
+        height: number;
+        source: string;
+        content_type: string;
+        text?: string;
+        available: boolean;
+      })
+    | (HistoryMessageBase & {
+        type: 'location';
+        latitude: number;
+        longitude: number;
+        formatted_address?: string;
+        accuracy?: number;
+      })
+    | (HistoryMessageBase & { type: 'alert'; text: string; scope: 'all' | 'connected' });
+
+  interface HistoryOptions {
+    /** Unix timestamp in milliseconds of the newest message already held; 0 or omitted for everything kept. */
+    since?: number;
+    channel?: string;
+  }
+
+  interface HistoryResult {
+    channel: string;
+    /** Oldest first. */
+    messages: HistoryMessage[];
+  }
+
+  interface HistoryPlayResult {
+    message_id: number;
+    stream_id: number;
+  }
+
+  interface HistoryImageResult {
+    message_id: number;
+  }
+
   interface TargetOptions {
     channel?: string;
     for?: string;
@@ -197,6 +255,21 @@ declare namespace ZCC {
     playDispatchMessage(callId: number, messageId: number, channel?: string, callback?: Callback): Promise<unknown>;
     playDispatchMessage(callId: number, messageId: number, callback: Callback): Promise<unknown>;
     stopDispatchMessage(callback?: Callback): Promise<unknown>;
+    getHistory(options?: HistoryOptions, callback?: Callback<HistoryResult>): Promise<HistoryResult>;
+    getHistory(callback: Callback<HistoryResult>): Promise<HistoryResult>;
+    playHistoryMessage(
+      messageId: number,
+      options?: HistoryOptions,
+      callback?: Callback<HistoryPlayResult>
+    ): Promise<HistoryPlayResult>;
+    playHistoryMessage(messageId: number, callback: Callback<HistoryPlayResult>): Promise<HistoryPlayResult>;
+    stopHistoryMessage(callback?: Callback): Promise<unknown>;
+    getHistoryImage(
+      messageId: number,
+      options?: HistoryOptions,
+      callback?: Callback<HistoryImageResult>
+    ): Promise<HistoryImageResult>;
+    getHistoryImage(messageId: number, callback: Callback<HistoryImageResult>): Promise<HistoryImageResult>;
   }
 
   const Session: {

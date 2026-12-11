@@ -37,6 +37,22 @@ const describeSession = (session: ZCC.Session): Promise<string[]> =>
     .whenChannelsReady(4000)
     .then((ready: boolean) => (ready ? session.options.channels : []));
 
+const replayHistory = (session: ZCC.Session, since: number): Promise<number[]> =>
+  session.getHistory({ since, channel: 'Front' }).then(({ messages }) =>
+    Promise.all(
+      messages.map((message: ZCC.HistoryMessage) => {
+        if (message.type === 'audio' && message.playable) {
+          return session.playHistoryMessage(message.message_id, { since }).then((r) => r.stream_id);
+        }
+        if (message.type === 'image' && message.available) {
+          return session.getHistoryImage(message.message_id, () => undefined).then((r) => r.message_id);
+        }
+        return session.stopHistoryMessage().then(() => message.ts);
+      })
+    )
+  );
+const historyListener: ZCC.SessionEvents['status'] = (status) => status.history_supported === true;
+
 const onStart: ZCC.Callback<ZCC.VoiceMessageStartResult> = (err, result) => {
   if (!err && result) {
     const accepted: number = result.stream_id;
@@ -62,6 +78,8 @@ describe('types/zcc.d.ts', () => {
     expect(typeof voiceOptionsFor).toBe('function');
     expect(typeof describeSession).toBe('function');
     expect(typeof onStart).toBe('function');
+    expect(typeof replayHistory).toBe('function');
+    expect(historyListener({ command: 'on_channel_status', channel: 'Front', status: 'online', history_supported: true })).toBe(true);
     expect(statusListener({ command: 'on_channel_status', channel: 'Front', status: 'online', users_online: 3 })).toBe(3);
     expect(endedListener(7, 'Front')).toBe('7:Front');
     expect(progressListener(1, 2)).toBe(0.5);
