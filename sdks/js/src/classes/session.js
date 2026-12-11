@@ -938,8 +938,7 @@ var outgoingMessage = session.startVoiceMessage({
       userCallback = options;
       options = {};
     }
-    const params = Object.assign({ channel: this.options.channel }, options);
-    return this.sendCommandWithCallback('get_history', params, userCallback);
+    return this.sendChannelCommand('get_history', options, userCallback);
   }
 
   /**
@@ -973,12 +972,8 @@ var outgoingMessage = session.startVoiceMessage({
       userCallback = options;
       options = {};
     }
-    const params = Object.assign(
-      { channel: this.options.channel },
-      options,
-      { message_id: messageId }
-    );
-    return this.sendCommandWithCallback('play_history_message', params, userCallback);
+    const params = Object.assign({}, options, { message_id: messageId });
+    return this.sendChannelCommand('play_history_message', params, userCallback);
   }
 
   /**
@@ -1028,12 +1023,8 @@ var outgoingMessage = session.startVoiceMessage({
       userCallback = options;
       options = {};
     }
-    const params = Object.assign(
-      { channel: this.options.channel },
-      options,
-      { message_id: messageId }
-    );
-    return this.sendCommandWithCallback('get_history_image', params, userCallback);
+    const params = Object.assign({}, options, { message_id: messageId });
+    return this.sendChannelCommand('get_history_image', params, userCallback);
   }
 
   /**

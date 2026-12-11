@@ -45,6 +45,8 @@ const makeStub = () => {
     getSeq: Session.prototype.getSeq,
     sendCommand: Session.prototype.sendCommand,
     sendCommandWithCallback: Session.prototype.sendCommandWithCallback,
+    sendChannelCommand: Session.prototype.sendChannelCommand,
+    resolveChannel: Session.prototype.resolveChannel,
     handleCallbacks: Session.prototype.handleCallbacks,
     emit: (name, ...args) => emitted.push({ name, args }),
     // The real emitTo also emits an [event, id]-scoped copy; the tests only
@@ -112,6 +114,26 @@ describe('getHistory', () => {
     fail(stub, 1, 'not supported');
 
     await expect(promise).rejects.toEqual('not supported');
+  });
+
+  test('refuses without a channel, before sending anything', async () => {
+    const { stub, sent } = makeStub();
+    stub.options = {};
+    const callback = jest.fn();
+
+    const promise = Session.prototype.getHistory.call(stub, { channel: undefined }, callback);
+
+    await expect(promise).rejects.toThrow('Not enough parameters');
+    expect(callback).toHaveBeenCalledWith(expect.any(Error));
+    expect(sent).toEqual([]);
+  });
+
+  test('an explicit undefined channel keeps the session channel', () => {
+    const { stub, sent } = makeStub();
+
+    Session.prototype.getHistory.call(stub, { channel: undefined });
+
+    expect(sent[0]).toEqual({ command: 'get_history', channel: 'Ops', seq: 1 });
   });
 });
 
@@ -188,6 +210,17 @@ describe('playHistoryMessage', () => {
     expect(message.streamId).toBe(22695);
     expect(message.messageData.message_id).toBe(22695);
     expect(emitted[1].args[0]).toBe(message);
+  });
+});
+
+describe('the message commands without a channel', () => {
+  test('refuse before sending anything', async () => {
+    const { stub, sent } = makeStub();
+    stub.options = {};
+
+    await expect(Session.prototype.playHistoryMessage.call(stub, 22695)).rejects.toThrow('Not enough parameters');
+    await expect(Session.prototype.getHistoryImage.call(stub, 22710)).rejects.toThrow('Not enough parameters');
+    expect(sent).toEqual([]);
   });
 });
 
