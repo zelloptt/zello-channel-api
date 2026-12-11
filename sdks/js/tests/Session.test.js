@@ -827,12 +827,20 @@ describe('Session socket lifecycle', () => {
       session.sendBinary(new Uint8Array([1]));
     }).not.toThrow();
     expect(session.wsConnection.sent).toEqual([]);
-    // never answered, as on a closed socket
+    // answered at once, and not left waiting for a reply
     expect(session.callbacks).toEqual({});
-    expect(callback).not.toHaveBeenCalled();
+    expect(callback).toHaveBeenCalledWith(Constants.ERROR_NOT_CONNECTED);
 
     session.wsConnection = null;
     expect(() => session.sendBinary(new Uint8Array([1]))).not.toThrow();
+  });
+
+  it('rejects a command sent while not connected', async () => {
+    const session = connected(WebSocket.CLOSED);
+    const userCallback = jest.fn();
+    const promise = session.sendCommandWithCallback('get_contacts', {}, userCallback);
+    await expect(promise).rejects.toBe(Constants.ERROR_NOT_CONNECTED);
+    expect(userCallback).toHaveBeenCalledWith(Constants.ERROR_NOT_CONNECTED);
   });
 
   it('sends on an open socket', () => {

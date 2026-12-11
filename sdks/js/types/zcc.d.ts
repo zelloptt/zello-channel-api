@@ -457,6 +457,7 @@ declare namespace ZCC {
     readonly EVENT_TRANSCRIPTION: 'transcription';
     readonly ERROR_NOT_ENOUGH_PARAMS: string;
     readonly ERROR_CHANNEL_NOT_IN_LIST: string;
+    readonly ERROR_NOT_CONNECTED: string;
     readonly ERROR_INVALID_SERVER_PROTOCOL: string;
     readonly ERROR_UNSUPPORTED: string;
     readonly ERROR_SESSION_FAIL_CONNECT: string;

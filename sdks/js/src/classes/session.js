@@ -741,11 +741,14 @@ session.connect(function(err, result) {
 
   // Only an open socket takes data. Sending on one still connecting throws,
   // and a frame the encoder flushes after a drop reaches here from the
-  // worker's message handler, where nothing catches it; a command dropped
-  // here is answered no more than one sent on a closed socket.
+  // worker's message handler, where nothing catches it. A dropped command is
+  // answered with an error at once, so its promise does not wait forever.
   sendCommand(params, callback = null) {
     if (!isOpen(this.wsConnection)) {
       this.log(`Not connected, dropping command: ${params.command}`);
+      if (typeof callback === 'function') {
+        callback.apply(this, [Constants.ERROR_NOT_CONNECTED]);
+      }
       return;
     }
     if (params.seq && callback) {
