@@ -46,6 +46,11 @@ const onStart: ZCC.Callback<ZCC.VoiceMessageStartResult> = (err, result) => {
   return undefined;
 };
 
+const profilesListener: ZCC.SessionEvents['user_profiles'] = (profiles) =>
+  profiles.filter((p: ZCC.UserProfile) => p.profile_ts !== undefined).map((p) => p.profile_picture_thumb ?? p.display_name);
+// type-only: the ZCC global is not loaded
+const profilesEvent: typeof ZCC.Constants.EVENT_USER_PROFILES = 'user_profiles';
+
 const statusListener: ZCC.SessionEvents['status'] = (status) => status.users_online;
 const endedListener: ZCC.SessionEvents['outgoing_voice_did_stop'] = (streamId, channel) =>
   `${streamId}:${channel ?? ''}`;
@@ -64,6 +69,13 @@ describe('types/zcc.d.ts', () => {
     expect(typeof onStart).toBe('function');
     expect(statusListener({ command: 'on_channel_status', channel: 'Front', status: 'online', users_online: 3 })).toBe(3);
     expect(endedListener(7, 'Front')).toBe('7:Front');
+    expect(profilesEvent).toBe('user_profiles');
+    expect(
+      profilesListener([
+        { username: 'sam', display_name: 'Sam', profile_ts: 1, profile_picture_thumb: 'thumb.jpg' },
+        { username: 'kim', display_name: 'Kim' }
+      ])
+    ).toEqual(['thumb.jpg']);
     expect(progressListener(1, 2)).toBe(0.5);
     expect(stoppedListener({ stream_id: null, streams: {} })).toBe(0);
   });
