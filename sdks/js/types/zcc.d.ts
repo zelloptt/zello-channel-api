@@ -475,6 +475,7 @@ declare namespace ZCC {
     readonly EVENT_INCOMING_IMAGE_DATA: 'incoming_image_data';
     readonly EVENT_DISPATCH_CALL_STATUS: 'dispatch_call_status';
     readonly EVENT_TRANSCRIPTION: 'transcription';
+    readonly EVENT_USER_PROFILES: 'user_profiles';
     readonly ERROR_NOT_ENOUGH_PARAMS: string;
     readonly ERROR_CHANNEL_NOT_IN_LIST: string;
     readonly ERROR_INVALID_SERVER_PROTOCOL: string;
@@ -484,6 +485,15 @@ declare namespace ZCC {
     readonly TALK_PRIORITY_VALUE_NORMAL: number;
     readonly [key: string]: string | number;
   };
+
+  /** A user profile; an entry with no picture fields and no `profile_ts` retracts an earlier one. */
+  interface UserProfile {
+    username: string;
+    display_name: string;
+    profile_picture?: string;
+    profile_picture_thumb?: string;
+    profile_ts?: number;
+  }
 
   /** Events a session raises, with their listener signatures. */
   interface SessionEvents {
@@ -504,6 +514,8 @@ declare namespace ZCC {
     incoming_image: (image: IncomingImage) => void;
     transcription: (transcription: TranscriptionEvent) => void;
     dispatch_call_status: (status: DispatchCallStatusEvent) => void;
+    /** Only when the session requested `features: { profiles: true }`. */
+    user_profiles: (profiles: UserProfile[]) => void;
   }
 
   /** Events an outgoing message raises. */
