@@ -11,6 +11,8 @@ class IncomingImage extends Emitter {
     super();
     this.messageData = messageData;
     this.channel = messageData.channel;
+    // a 1:1 image names the other party in place of a channel
+    this.username = messageData.username;
     this.options = Object.assign({}, session.options, {messageData: messageData});
     this.instanceId = messageData.message_id;
     this.session = session;

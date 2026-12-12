@@ -98,13 +98,13 @@ class OutgoingImage extends Emitter {
     if (!this.readyToSend()) {
       throw new Error(Constants.ERROR_IMAGE_NOT_READY_TO_BE_SENT);
     }
-    let channel;
+    let target;
     try {
-      channel = this.session.resolveChannel(this.instanceOptions.channel);
+      target = this.session.resolveTarget(this.instanceOptions);
     } catch (err) {
       return this.fail(err);
     }
-    const params = {
+    const params = Object.assign({
       seq: this.session.getSeq(),
       command: 'send_image',
       type: 'jpeg',
@@ -112,9 +112,8 @@ class OutgoingImage extends Emitter {
       content_length: this.fullImageData.length,
       width: this.fullImageWidth,
       height: this.fullImageHeight,
-      source: this.source,
-      channel: channel
-    };
+      source: this.source
+    }, target);
     if (this.options.for) {
       params.for = this.options.for;
     }
