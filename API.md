@@ -78,7 +78,7 @@ Connecting to multiple channels (up to 100) is currently supported for Zello Wor
 | `platform_type` | string | (optional) Client platform type, any string
 | `platform_name` | string | (optional) Client platform name, any string. If includes `Gateway` or `Kiosk` (case-insensitive), the Zello Alarms service will track the online status of this client.
 | `language`      | string | (optional) Client ISO 639-1 language code. Required for translation channels.
-| `features`      | object | (optional) Feature flags object. Include `transcriptions` as a boolean (for example `{"transcriptions": true}`) to enable voice message transcriptions; when enabled, the server emits `on_transcription` events for voice streams. Include `profiles` as a boolean to receive user profiles (display name and picture); when enabled, the server emits [`on_user_profiles`](#on_user_profiles) events as profiles become available. Unknown flags are ignored.
+| `features`      | object | (optional) Feature flags object. Include `transcriptions` as a boolean (for example `{"transcriptions": true}`) to enable voice message transcriptions; when enabled, the server emits `on_transcription` events for voice streams. Include `profiles` as a boolean to receive user profiles (display name and picture); when enabled, the server emits [`on_user_profiles`](#on_user_profiles) events as profiles become available. Include `direct_messages` to receive [1:1 messages](#11-messages). Unknown flags are ignored.
 
 ### Zello Work
 
@@ -178,6 +178,7 @@ Starts a new stream to the channel. The successful response includes `stream_id`
 | `call_id` | integer | Optional, dispatchers only: addresses the stream to a [dispatch call](#dispatch-calls) the sender holds; the audio goes to that call's user alone
 | `broadcast` | boolean | Optional, dispatchers only: sends to every channel user despite active calls. Cannot be combined with `call_id`.
 | `for` | string | Optional username to send message to. Other users in the channel won't be receiving this message
+| `username` | string | Optional, in place of `channel`: the contact to send a [1:1 message](#11-messages) to
 
 ##### `codec_header` attribute
 
@@ -282,6 +283,7 @@ Starts sending a new image to the channel. The successful response includes `ima
 | `height` | integer | Full image width in pixels
 | `source` | string | Image source (`camera` or `library`)
 | `for` | string | Optional username to send image to. Other users in the channel won't be receiving this image
+| `username` | string | Optional, in place of `channel`: the contact to send a [1:1 message](#11-messages) to
 
 
 #### Request: 
@@ -331,6 +333,7 @@ Sends a new text message to the channel.
 | `call_id` | integer | Optional, dispatchers only: addresses the message to a [dispatch call](#dispatch-calls) the sender holds
 | `broadcast` | boolean | Optional, dispatchers only: sends to every channel user despite active calls. Cannot be combined with `call_id`
 | `for` | string | Optional username to send text message to. Other users in the channel won't be receiving this text message
+| `username` | string | Optional, in place of `channel`: the contact to send a [1:1 message](#11-messages) to
 
 #### Request:
 ```json
@@ -367,6 +370,7 @@ Sends user's location to the channel.
 | `accuracy` | number | Shared location accuracy in meters
 | `formatted_address` | string | Shared location reverse geocoding result (street address)
 | `for` | string | Optional username to send location to. Other users in the channel won't be receiving this location data 
+| `username` | string | Optional, in place of `channel`: the contact to send a [1:1 message](#11-messages) to
 
 #### Request:
 ```json
@@ -387,6 +391,41 @@ Sends user's location to the channel.
 {
   "seq": 3,
   "success": true
+}
+```
+
+## 1:1 messages
+A 1:1 message goes to one contact rather than to a channel, like a conversation with a contact in the Zello apps.
+
+### Sending
+`start_stream`, `send_image`, `send_text_message`, and `send_location` take `username` in place of `channel`. A command with both `channel` and `username` goes to the channel.
+
+* The recipient must be in the account's contact list. The server learns where to deliver to from the contact's status, so a contact may be briefly `user is not ready` right after logon.
+* The recipient must be online. Messages to an offline contact fail with `user is offline`; offline delivery is not supported yet.
+* `for`, `call_id`, and `broadcast` apply to channels only and fail with `invalid request` on a 1:1 message.
+* On Zello Work, images follow the network's image setting.
+
+```json
+{
+  "command": "send_text_message",
+  "seq": 4,
+  "username": "watson",
+  "text": "Come at once if convenient"
+}
+```
+
+### Receiving
+Request 1:1 messages on `logon` with `"features": {"direct_messages": true}`. With the feature, `on_stream_start`, `on_image`, `on_text_message`, and `on_location` also deliver 1:1 messages. These events carry `username`, the other party, and no `channel`. The server tells the sender each message was received, as the Zello apps do.
+
+Without the feature, 1:1 text messages, images, and locations are not delivered, and 1:1 voice keeps the fields it has always had.
+
+```json
+{
+  "command": "on_text_message",
+  "username": "watson",
+  "from": "watson",
+  "message_id": 16777218,
+  "text": "On my way"
 }
 ```
 
@@ -651,6 +690,7 @@ Indicates the start of the new incoming stream. This event corresponds to `start
 | `packet_duration`       | integer | Audio packet duration in milliseconds. Values between 2.5 ms and 60 ms are supported
 | `stream_id `            | integer | The id of the stream that started
 | `channel `              | string  | The name of the channel
+| `username `             | string  | Instead of `channel` on a [1:1 message](#11-messages): the other party. Requires the `direct_messages` feature
 | `from `                 | string  | The username of the sender of the message
 | `for `                  | string  | The username of the recipient of the message if it was sent with `for` parameter 
 | `translations_enabled ` | boolean | (optional) Whether translations are enabled for this channel
@@ -809,6 +849,7 @@ Indicates incoming image from the channel. This event corresponds to `send_image
 |---|---|---
 | `command` | string | `on_image`
 | `channel` | string | The name of the channel
+| `username` | string | Instead of `channel` on a [1:1 message](#11-messages): the other party. Requires the `direct_messages` feature
 | `from ` | string | The username of the sender of the image
 | `for ` | string | The username of the recipient of the image if it was sent with `for` parameter
 | `message_id` | integer | The id of the image message
@@ -851,6 +892,7 @@ Indicates incoming text message from the channel.
 |---|---|---
 | `command` | string | `on_text_message`
 | `channel` | string | The name of the channel
+| `username` | string | Instead of `channel` on a [1:1 message](#11-messages): the other party. Requires the `direct_messages` feature
 | `from ` | string | The username of the sender of the text message
 | `for ` | string\|boolean | The username of the recipient of the text message if it was sent with `for` parameter, `false` otherwise
 | `message_id` | integer | The id of the text message
@@ -877,6 +919,7 @@ Indicates incoming shared location from the channel.
 |---|---|---
 | `command` | string | `on_location`
 | `channel` | string | The name of the channel
+| `username` | string | Instead of `channel` on a [1:1 message](#11-messages): the other party. Requires the `direct_messages` feature
 | `from ` | string | The username of the sender of the shared location
 | `for ` | string | The username of the recipient of the location if it was sent with `for` parameter
 | `message_id` | integer | The id of the shared location message
@@ -913,6 +956,10 @@ Indicates incoming shared location from the channel.
 |not enough params | The command doesn't include some of the required attributes.
 |server closed connection | The connection to Zello network was closed. You can try reconnecting.
 |channel is not ready | Channel you are trying to talk to is not yet connected. Wait for channel `online` status before sending a message.
+|user not found | The `username` of a 1:1 message is not in the account's contact list.
+|user is not ready | The server does not yet know where to deliver to the `username` of a 1:1 message. Try again shortly.
+|user is offline | The `username` of a 1:1 message is offline. Offline delivery is not supported yet.
+|not supported | The network does not allow this kind of message, such as 1:1 images on a Zello Work network with images turned off.
 |listen only connection | The client tried to send a message over listen-only connection.
 |failed to start stream | Unable to start the stream for unknown reason. You can try again later.
 |failed to stop stream | Unable to stop the stream for unknown reason. This error is safe to ignore.
@@ -935,4 +982,5 @@ Indicates incoming shared location from the channel.
 |Send and receive images | Supported              | Supported
 |Send and receive text messages | Supported              | Supported
 |Send and receive locations | Supported              | Supported
+|Send and receive 1:1 messages with contacts | Supported              | Supported
 |Send and receive emergency alerts | -                      | Planned

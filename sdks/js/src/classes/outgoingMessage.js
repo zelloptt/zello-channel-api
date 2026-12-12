@@ -130,11 +130,15 @@ class OutgoingMessage extends Emitter {
 
   /**
    * The channels this message is addressed to: <code>options.channels</code>, else the single channel resolved
-   * from <code>options.channel</code> and the session default.
+   * from <code>options.channel</code> and the session default. A 1:1 message (<code>options.username</code>)
+   * has its username in place of a channel.
    *
    * @return {Array<String>}
    */
   resolveChannels() {
+    if (this.instanceOptions.username !== undefined) {
+      return [this.session.resolveTarget(this.instanceOptions).username];
+    }
     const channels = this.instanceOptions.channels;
     if (channels === undefined) {
       return [this.session.resolveChannel(this.instanceOptions.channel)];
@@ -149,6 +153,11 @@ class OutgoingMessage extends Emitter {
       throw new Error(Constants.ERROR_CHANNEL_NOT_IN_LIST);
     }
     return unique;
+  }
+
+  // target addresses a stream command: by channel, or by username for a 1:1 message.
+  target(name) {
+    return this.instanceOptions.username !== undefined ? {username: name} : {channel: name};
   }
 
   /**
@@ -384,7 +393,7 @@ outgoingMessage.then(function(result) {
     const open = this.streams.filter((stream) => !stream.ended);
     const results = {};
     return Promise.all(open.map((stream) =>
-      this.session.stopStream({stream_id: stream.streamId, channel: stream.channel})
+      this.session.stopStream(Object.assign({stream_id: stream.streamId}, this.target(stream.channel)))
         .then(() => {
           results[stream.channel] = {stream_id: stream.streamId};
         })
@@ -472,9 +481,6 @@ outgoingMessage.then(function(result) {
     if (this.instanceOptions.for) {
       params.for = this.options.for;
     }
-    if (this.instanceOptions.username) {
-      params.username = this.options.username;
-    }
     if (this.instanceOptions.talkPriority !== undefined) {
       params.talk_priority = this.options.talkPriority;
     }
@@ -492,7 +498,7 @@ outgoingMessage.then(function(result) {
     }
     const results = {};
     const streams = channels.map((channel) =>
-      this.session.startStream(Object.assign({}, params, {channel: channel}))
+      this.session.startStream(Object.assign({}, params, this.target(channel)))
         .then((result) => {
           results[channel] = {stream_id: result.stream_id};
           this.streams.push({channel: channel, streamId: result.stream_id, packetId: 0, ended: false});
