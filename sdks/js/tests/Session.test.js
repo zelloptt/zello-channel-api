@@ -57,20 +57,30 @@ afterEach(() => {
 });
 
 describe('Session channels', () => {
-  it('joins the contact list channels when channel and channels are omitted', () => {
-    const session = new Session(credentials);
+  it('joins the contact list channels with autoJoin', () => {
+    const session = new Session(Object.assign({ autoJoin: true }, credentials));
     expect(session.joinContactListChannels).toBe(true);
     expect(session.options.channel).toBeUndefined();
     expect(session.options.channels).toEqual([]);
   });
 
+  it('still requires channels without autoJoin', () => {
+    expect(() => new Session(credentials)).toThrow(Constants.ERROR_NOT_ENOUGH_PARAMS);
+  });
+
+  it('refuses autoJoin together with channel or channels', () => {
+    for (const extra of [{ channel: 'Ops' }, { channels: ['Ops'] }]) {
+      expect(() => new Session(Object.assign({ autoJoin: true }, extra, credentials))).toThrow(Constants.ERROR_AUTO_JOIN_WITH_CHANNELS);
+    }
+  });
+
   it('starts from the excluded channels the app stored', () => {
-    const session = new Session(Object.assign({ excludeChannels: ['Night Shift', '', 7] }, credentials));
+    const session = new Session(Object.assign({ autoJoin: true, excludeChannels: ['Night Shift', '', 7] }, credentials));
     expect(session.excludedChannels).toEqual(['Night Shift']);
   });
 
   it('requires channels for a listen-only session', () => {
-    expect(() => new Session(Object.assign({ listenOnly: true }, credentials))).toThrow(Constants.ERROR_NOT_ENOUGH_PARAMS);
+    expect(() => new Session(Object.assign({ autoJoin: true, listenOnly: true }, credentials))).toThrow(Constants.ERROR_NOT_ENOUGH_PARAMS);
   });
 
   it('takes the channels from each logon reply when it joins the contact list channels', () => {
@@ -83,6 +93,7 @@ describe('Session channels', () => {
     };
     session.doLogon();
     expect(session.sent[0]).not.toHaveProperty('channels');
+    expect(session.sent[0].auto_join).toBe(true);
     expect(session.channelsReady).toBe(false);
 
     reply(null, { seq: 1, success: true, channels: ['Ops', 'Dock'], channels_truncated: true });

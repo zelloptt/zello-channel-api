@@ -43,12 +43,14 @@ declare namespace ZCC {
     tokenVersion?: string;
     /** The default channel for outgoing messages; one of `channels` when both are set. */
     channel?: string;
-    /**
-     * Every channel the session joins (Zello Work only). Omit both `channel` and `channels` to join
-     * every channel in the user's contact list; `Session.options.channels` then holds the server's list.
-     */
+    /** Every channel the session joins (Zello Work only). */
     channels?: string[];
-    /** Contact list channels to leave out when joining them all; restore a stored `Session.excludedChannels`. */
+    /**
+     * Join every channel in the user's contact list instead of `channel`/`channels` (Zello Work only);
+     * `Session.options.channels` then holds the server's list.
+     */
+    autoJoin?: boolean;
+    /** Contact list channels an `autoJoin` session leaves out; restore a stored `Session.excludedChannels`. */
     excludeChannels?: string[];
     listenOnly?: boolean;
     maxConnectAttempts?: number;
@@ -206,9 +208,9 @@ declare namespace ZCC {
     playDispatchMessage(callId: number, messageId: number, channel?: string, callback?: Callback): Promise<unknown>;
     playDispatchMessage(callId: number, messageId: number, callback: Callback): Promise<unknown>;
     stopDispatchMessage(callback?: Callback): Promise<unknown>;
-    /** Connects a contact list channel; only for a session that joined its contact list channels. */
+    /** Connects a contact list channel; only for an `autoJoin` session. */
     connectChannel(channel: string, callback?: Callback<{ channel: string }>): Promise<{ channel: string }>;
-    /** Disconnects a contact list channel; only for a session that joined its contact list channels. */
+    /** Disconnects a contact list channel; only for an `autoJoin` session. */
     disconnectChannel(channel: string, callback?: Callback<{ channel: string }>): Promise<{ channel: string }>;
   }
 

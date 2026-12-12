@@ -51,9 +51,9 @@ class Session extends Emitter {
   /**
    * @param {object} options session options. Options can also include <code>player</code>, <code>decoder</code>, <code>recorder</code> and <code>encoder</code> overrides.
    * <code>options.channels</code> is the list of channel names to connect to. When it is omitted, the session connects to <code>options.channel</code> only and stores that name as a one-item list.
-   * When both are omitted, the session connects to every channel in the user's contact list, and <code>options.channels</code> holds the server's list from each logon (see <code>channelsTruncated</code>). A listen-only session must name its channels.
+   * <code>options.autoJoin</code>, in place of <code>options.channel</code> and <code>options.channels</code>, connects the session to every channel in the user's Zello Work contact list, and <code>options.channels</code> holds the server's list from each logon (see <code>channelsTruncated</code>). A listen-only session must name its channels.
    * <code>options.channel</code> is the default channel for outgoing messages. It must be a channel name, and one of <code>options.channels</code> when both are set. When <code>options.channels</code> is set and <code>options.channel</code> is omitted, there is no default until the caller sets one.
-   * <code>options.excludeChannels</code> lists contact list channels such a session leaves out, the ones the user turned off with <code>disconnectChannel</code>; the session keeps the list in <code>excludedChannels</code> for the app to store.
+   * <code>options.excludeChannels</code> lists contact list channels an <code>autoJoin</code> session leaves out, the ones the user turned off with <code>disconnectChannel</code>; the session keeps the list in <code>excludedChannels</code> for the app to store.
    * <code>options.muteIncomingAudio</code> keeps incoming voice messages silent while still raising their events, for a session that only sends.
    * @return {ZCC.Session} <code>ZCC.Session</code> instance
    **/
@@ -69,8 +69,8 @@ class Session extends Emitter {
       noPersistentPlayer: false,
       muteIncomingAudio: false
     }, options);
-    // Without channel or channels the server picks the channels at each logon.
-    this.joinContactListChannels = options.channel === undefined && options.channels === undefined;
+    // With autoJoin the server picks the channels at each logon.
+    this.joinContactListChannels = options.autoJoin === true;
     this.channelsTruncated = false;
     this.logonChannelsPending = false;
     // The contact list channels the user turned off, sent with each logon so a
@@ -203,8 +203,11 @@ session.connect()
     }
     const channel = options.channel;
     const channels = options.channels;
-    if (channels === undefined && channel === undefined) {
+    if (options.autoJoin === true) {
       // The server joins the user's contact list channels; a listen-only session has none.
+      if (channels !== undefined || channel !== undefined) {
+        throw new Error(Constants.ERROR_AUTO_JOIN_WITH_CHANNELS);
+      }
       if (options.listenOnly) {
         throw new Error(Constants.ERROR_NOT_ENOUGH_PARAMS);
       }
@@ -505,6 +508,7 @@ session.connect(function(err, result) {
     };
     if (this.joinContactListChannels) {
       this.logonChannelsPending = true;
+      params.auto_join = true;
       if (this.excludedChannels.length > 0) {
         params.exclude_channels = this.excludedChannels.slice();
       }
@@ -1146,8 +1150,7 @@ var outgoingMessage = session.startVoiceMessage({
 
   /**
    * Connects a channel of the user's contact list, like the power button of the Zello apps.
-   * Only a session that joined its contact list channels (one created without
-   * <code>options.channel</code> and <code>options.channels</code>) can do this. On success the
+   * Only a session created with <code>options.autoJoin</code> can do this. On success the
    * channel joins <code>options.channels</code> and leaves <code>excludedChannels</code>, and its
    * status arrives as a <code>status</code> event.
    *
