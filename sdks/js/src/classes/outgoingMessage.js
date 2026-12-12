@@ -155,8 +155,8 @@ class OutgoingMessage extends Emitter {
     return unique;
   }
 
-  // target addresses a stream command: by channel, or by username for a 1:1 message.
-  target(name) {
+  // getTarget addresses a stream command: by channel, or by username for a 1:1 message.
+  getTarget(name) {
     return this.instanceOptions.username !== undefined ? {username: name} : {channel: name};
   }
 
@@ -393,7 +393,7 @@ outgoingMessage.then(function(result) {
     const open = this.streams.filter((stream) => !stream.ended);
     const results = {};
     return Promise.all(open.map((stream) =>
-      this.session.stopStream(Object.assign({stream_id: stream.streamId}, this.target(stream.channel)))
+      this.session.stopStream(Object.assign({stream_id: stream.streamId}, this.getTarget(stream.channel)))
         .then(() => {
           results[stream.channel] = {stream_id: stream.streamId};
         })
@@ -498,7 +498,7 @@ outgoingMessage.then(function(result) {
     }
     const results = {};
     const streams = channels.map((channel) =>
-      this.session.startStream(Object.assign({}, params, this.target(channel)))
+      this.session.startStream(Object.assign({}, params, this.getTarget(channel)))
         .then((result) => {
           results[channel] = {stream_id: result.stream_id};
           this.streams.push({channel: channel, streamId: result.stream_id, packetId: 0, ended: false});
