@@ -147,6 +147,39 @@ declare namespace ZCC {
     messages?: DispatchMessage[];
   }
 
+  type PresenceStatus = 'online' | 'offline' | 'away' | 'busy' | 'headphones' | 'standby';
+
+  interface ContactUser {
+    username: string;
+    display_name: string;
+    full_name?: string;
+    job_title?: string;
+    /** Absent until the server has received a status update for the user. */
+    status?: PresenceStatus;
+    tags: string[];
+  }
+
+  interface ContactChannel {
+    name: string;
+    dispatch: boolean;
+    team: boolean;
+  }
+
+  interface ContactsResult {
+    users: ContactUser[];
+    channels: ContactChannel[];
+  }
+
+  interface ChannelUser {
+    username: string;
+    display_name: string;
+    dispatcher?: boolean;
+  }
+
+  interface ChannelUsersResult {
+    users: ChannelUser[];
+  }
+
   interface TargetOptions {
     channel?: string;
     for?: string;
@@ -175,6 +208,10 @@ declare namespace ZCC {
     disconnect(): void;
     /** The last `on_channel_status` for a joined channel, or `undefined` before the first. */
     getChannelStatus(channel: string): ChannelStatus | undefined;
+    /** The logged-in user's contact list; refused for anonymous and listen-only sessions. */
+    getContacts(callback?: Callback<ContactsResult>): Promise<ContactsResult>;
+    /** The users connected to a joined channel; defaults to the `channel` option. */
+    getChannelUsers(channel?: string | null, callback?: Callback<ChannelUsersResult>): Promise<ChannelUsersResult>;
     /** Resolves with `channelsReady` once every channel reports, on timeout, or on disconnect. */
     whenChannelsReady(timeoutMs?: number): Promise<boolean>;
     resolveChannel(explicitChannel?: string): string;
