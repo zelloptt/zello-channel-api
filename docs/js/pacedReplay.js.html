@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <title>JSDoc: Source: pacedReplay.js</title>
+
+    <script src="scripts/prettify/prettify.js"> </script>
+    <script src="scripts/prettify/lang-css.js"> </script>
+    <!--[if lt IE 9]>
+      <script src="//html5shiv.googlecode.com/svn/trunk/html5.js"></script>
+    <![endif]-->
+    <link type="text/css" rel="stylesheet" href="styles/prettify-tomorrow.css">
+    <link type="text/css" rel="stylesheet" href="styles/jsdoc-default.css">
+</head>
+
+<body>
+
+<div id="main">
+
+    <h1 class="page-title">Source: pacedReplay.js</h1>
+
+    
+
+
+
+    
+    <section>
+        <article>
+            <pre class="prettyprint source linenums"><code>// Default frame interval when the message gives none: the encoder's own default.
+const DEFAULT_FRAME_MS = 20;
+
+/**
+ * Hands a bounded, pre-captured source to an outgoing message one frame per frame interval, so the server sees
+ * real-time pacing (it drops a stream whose packets arrive much faster than that). This class owns the clock;
+ * a subclass says how many frames there are and delivers one, either as PCM through &lt;code>ondata&lt;/code> or
+ * already encoded through &lt;code>onencoded&lt;/code>.
+ *
+ * Implements the &lt;code>Recorder&lt;/code> interface, so an instance is handed to &lt;code>startVoiceMessage&lt;/code>
+ * as its &lt;code>recorder&lt;/code>.
+ *
+ * @abstract
+ */
+class PacedReplay {
+  constructor(frameMs) {
+    this.frameMs = frameMs || DEFAULT_FRAME_MS;
+    this.encoder = null;
+    this.frameIndex = 0;
+    this.framesSent = 0;
+    this.startedAt = 0;
+    this.timer = null;
+    this.state = 'inactive';
+  }
+
+  static isRecordingSupported() {
+    return true;
+  }
+
+  /**
+   * How many frames the source holds.
+   * @abstract
+   * @return {Number}
+   */
+  get frameCount() {
+    return 0;
+  }
+
+  /**
+   * Hands frame &lt;code>index&lt;/code> to the message, through &lt;code>ondata&lt;/code> or &lt;code>onencoded&lt;/code>.
+   * @abstract
+   * @param {Number} index
+   */
+  deliver(index) {} // eslint-disable-line no-unused-vars
+
+  /**
+   * Total length of the audio in milliseconds.
+   * @return {Number}
+   */
+  get durationMs() {
+    return this.frameCount * this.frameMs;
+  }
+
+  // Milliseconds handed over so far.
+  get sentMs() {
+    return this.frameIndex * this.frameMs;
+  }
+
+  /**
+   * Called by the outgoing message before &lt;code>init()&lt;/code> with its options and encoder:
+   * the encoder, if any, is told when the audio is over.
+   * @param {object} options the outgoing message options
+   * @param {object} encoder the message's encoder, or null when the message has none
+   */
+  attach(options, encoder) {
+    this.encoder = encoder;
+  }
+
+  init() {
+    this.state = 'ready';
+    return Promise.resolve().then(() => {
+      if (this.state === 'ready') {
+        this.onready();
+      }
+    });
+  }
+
+  start() {
+    if (this.state !== 'ready') {
+      return;
+    }
+    this.state = 'replaying';
+    this.startedAt = Date.now();
+    this.framesSent = 0;
+    this.tick();
+  }
+
+  tick() {
+    this.timer = null;
+    if (this.state !== 'replaying') {
+      return;
+    }
+    // Every frame whose slot has passed goes out now, so a late timer never
+    // stretches the message; the server tolerates short bursts. A listener
+    // may stop the replay from inside deliver or onprogress, so the state is
+    // checked again after each.
+    const due = Math.floor((Date.now() - this.startedAt) / this.frameMs) + 1;
+    while (this.framesSent &lt; due &amp;&amp; this.frameIndex &lt; this.frameCount) {
+      this.deliver(this.frameIndex);
+      this.frameIndex++;
+      this.framesSent++;
+      if (this.state !== 'replaying') {
+        return;
+      }
+    }
+    this.onprogress(this.sentMs, this.durationMs);
+    if (this.state !== 'replaying') {
+      return;
+    }
+    if (this.frameIndex >= this.frameCount) {
+      this.finish();
+      return;
+    }
+    const nextAt = this.startedAt + this.framesSent * this.frameMs;
+    this.timer = setTimeout(() => this.tick(), Math.max(0, nextAt - Date.now()));
+  }
+
+  finish() {
+    this.stop();
+    this.onend();
+  }
+
+  stop() {
+    if (this.state === 'inactive') {
+      return;
+    }
+    this.state = 'inactive';
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+    if (this.encoder &amp;&amp; typeof this.encoder.postMessage === 'function') {
+      this.encoder.postMessage({command: 'done'});
+    }
+  }
+
+  setRecordingGain() {}
+
+  setMonitorGain() {}
+
+  /**
+   * Emit a PCM portion for the outgoing message to encode.
+   * @method PacedReplay#ondata
+   * @param {Array&lt;Float32Array>} buffers one buffer per channel
+   */
+  ondata(buffers) {} // eslint-disable-line no-unused-vars
+
+  /**
+   * Emit a frame that is already encoded, for the outgoing message to send as is.
+   * @method PacedReplay#onencoded
+   * @param {Uint8Array} frame one Opus frame
+   */
+  onencoded(frame) {} // eslint-disable-line no-unused-vars
+
+  onready() {}
+
+  /**
+   * Fired as the audio goes out.
+   * @method PacedReplay#onprogress
+   * @param {Number} sentMs milliseconds handed over so far
+   * @param {Number} totalMs total length
+   */
+  onprogress(sentMs, totalMs) {} // eslint-disable-line no-unused-vars
+
+  /**
+   * Fired once the last frame has been handed over.
+   * @method PacedReplay#onend
+   */
+  onend() {}
+}
+
+PacedReplay.DEFAULT_FRAME_MS = DEFAULT_FRAME_MS;
+
+module.exports = PacedReplay;
+</code></pre>
+        </article>
+    </section>
+
+
+
+
+</div>
+
+<nav>
+    <h2><a href="index.html">Home</a></h2><h3>Classes</h3><ul><li><a href="IncomingImage.html">IncomingImage</a></li><li><a href="IncomingMessage.html">IncomingMessage</a></li><li><a href="OpusReplayRecorder.html">OpusReplayRecorder</a></li><li><a href="OutgoingImage.html">OutgoingImage</a></li><li><a href="OutgoingMessage.html">OutgoingMessage</a></li><li><a href="PacedReplay.html">PacedReplay</a></li><li><a href="ReplayRecorder.html">ReplayRecorder</a></li><li><a href="Sdk.html">Sdk</a></li><li><a href="Session.html">Session</a></li></ul><h3>Interfaces</h3><ul><li><a href="Decoder.html">Decoder</a></li><li><a href="Encoder.html">Encoder</a></li><li><a href="Player.html">Player</a></li><li><a href="Recorder.html">Recorder</a></li></ul><h3>Events</h3><ul><li><a href="Decoder.html#event:decode">decode</a></li><li><a href="IncomingImage.html#event:image">image</a></li><li><a href="IncomingImage.html#event:image_thumbnail">image_thumbnail</a></li><li><a href="IncomingMessage.html#event:incoming_voice_data">incoming_voice_data</a></li><li><a href="IncomingMessage.html#event:incoming_voice_data_decoded">incoming_voice_data_decoded</a></li><li><a href="IncomingMessage.html#event:incoming_voice_did_start">incoming_voice_did_start</a></li><li><a href="IncomingMessage.html#event:incoming_voice_did_stop">incoming_voice_did_stop</a></li><li><a href="OutgoingImage.html#event:error">error</a></li><li><a href="OutgoingImage.html#event:image_preview_data">image_preview_data</a></li><li><a href="OutgoingImage.html#event:thumbnail_preview_data">thumbnail_preview_data</a></li><li><a href="OutgoingMessage.html#event:data">data</a></li><li><a href="OutgoingMessage.html#event:data_encoded">data_encoded</a></li><li><a href="OutgoingMessage.html#event:replay_progress">replay_progress</a></li><li><a href="OutgoingMessage.html#event:stop_failed">stop_failed</a></li><li><a href="OutgoingMessage.html#event:stopped">stopped</a></li><li><a href="OutgoingMessage.html#event:stream_ended">stream_ended</a></li><li><a href="OutgoingMessage.html#event:stream_failed">stream_failed</a></li><li><a href="OutgoingMessage.html#event:stream_started">stream_started</a></li><li><a href="Session.html#event:dispatch_call_status">dispatch_call_status</a></li><li><a href="Session.html#event:error">error</a></li><li><a href="Session.html#event:incoming_image">incoming_image</a></li><li><a href="Session.html#event:incoming_location">incoming_location</a></li><li><a href="Session.html#event:incoming_text_message">incoming_text_message</a></li><li><a href="Session.html#event:incoming_voice_data">incoming_voice_data</a></li><li><a href="Session.html#event:incoming_voice_data_decoded">incoming_voice_data_decoded</a></li><li><a href="Session.html#event:incoming_voice_did_start">incoming_voice_did_start</a></li><li><a href="Session.html#event:incoming_voice_did_stop">incoming_voice_did_stop</a></li><li><a href="Session.html#event:incoming_voice_fail_start">incoming_voice_fail_start</a></li><li><a href="Session.html#event:incoming_voice_will_start">incoming_voice_will_start</a></li><li><a href="Session.html#event:outgoing_voice_did_stop">outgoing_voice_did_stop</a></li><li><a href="Session.html#event:session_connect">session_connect</a></li><li><a href="Session.html#event:session_connection_lost">session_connection_lost</a></li><li><a href="Session.html#event:session_disconnect">session_disconnect</a></li><li><a href="Session.html#event:session_fail_connect">session_fail_connect</a></li><li><a href="Session.html#event:session_start_connect">session_start_connect</a></li><li><a href="Session.html#event:status">status</a></li><li><a href="Session.html#event:user_profiles">user_profiles</a></li></ul>
+</nav>
+
+<br class="clear">
+
+<footer>
+    Documentation generated by <a href="https://github.com/jsdoc/jsdoc">JSDoc 4.0.5</a> on Sat Dec 12 2026 15:04:29 GMT-0600 (Central Standard Time)
+</footer>
+
+<script> prettyPrint(); </script>
+<script src="scripts/linenumber.js"> </script>
+</body>
+</html>

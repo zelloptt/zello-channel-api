@@ -28,14 +28,38 @@
         <article>
             <pre class="prettyprint source linenums"><code>const RecorderState = Object.freeze({
   Inactive: "inactive",
+  Ready: "ready",
   Recording: "recording",
   Paused: "paused"
 });
 
 /**
- * Recorder interface. Recorder is used by &lt;code>OutgoingMessage&lt;/code> to record and send voice data
- * Custom recorder implementation should call method &lt;code>onready&lt;/code> once recorder is initialized and method
- * &lt;code>ondata&lt;/code> once PCM data portion is ready
+ * Recorder interface. Recorder is used by &lt;code>OutgoingMessage&lt;/code> to record and send voice data.
+ *
+ * A custom recorder is given to &lt;code>startVoiceMessage&lt;/code> either as a constructor
+ * (&lt;code>{recorder: MyRecorder}&lt;/code>), which is called with the message options and the encoder, or as an
+ * instance (&lt;code>{recorder: new MyRecorder(...)}&lt;/code>), whose optional &lt;code>attach(options, encoder)&lt;/code>
+ * receives the same two before &lt;code>init()&lt;/code>. It implements:
+ * &lt;ul>
+ *   &lt;li>&lt;code>init()&lt;/code>: opens the input; returns a promise that rejects when it cannot.&lt;/li>
+ *   &lt;li>&lt;code>start()&lt;/code>: called once the server has accepted the stream.&lt;/li>
+ *   &lt;li>&lt;code>stop()&lt;/code>: releases the input and tells the encoder the input is over
+ *     (&lt;code>encoder.postMessage({command: 'done'})&lt;/code>).&lt;/li>
+ *   &lt;li>&lt;code>getSampleRate()&lt;/code>: the rate of the PCM it hands over.&lt;/li>
+ * &lt;/ul>
+ * and calls the hooks &lt;code>OutgoingMessage&lt;/code> assigns on the instance:
+ * &lt;ul>
+ *   &lt;li>&lt;code>onready()&lt;/code> once the input is open;&lt;/li>
+ *   &lt;li>&lt;code>ondata(buffers)&lt;/code> with one Float32Array per channel for each PCM portion, or
+ *     &lt;code>onencoded(frame)&lt;/code> with a frame that is already Opus, sent as is (pair it with
+ *     &lt;code>encoder: false&lt;/code> on the message);&lt;/li>
+ *   &lt;li>optionally &lt;code>onprogress(sentMs, totalMs)&lt;/code> while a bounded input is going out, and
+ *     &lt;code>onend()&lt;/code> once it is exhausted, which ends the message.&lt;/li>
+ * &lt;/ul>
+ * This class records the microphone; &lt;code>ReplayRecorder&lt;/code> plays back PCM already in memory and
+ * &lt;code>OpusReplayRecorder&lt;/code> frames already encoded, through the same interface with the optional hooks;
+ * both are handed over as instances since they carry the audio. &lt;code>types/zcc.d.ts&lt;/code> declares the shape as
+ * &lt;code>ZCC.Recorder&lt;/code>.
  *
  * @interface Recorder
  */
@@ -293,10 +317,8 @@ class Recorder {
           err.code = 'RecorderTornDown';
           throw err;
         }
-        this.state = RecorderState.Recording;
         this.sourceNode = sourceNode;
-        this.sourceNode.connect(this.monitorGainNode);
-        this.sourceNode.connect(this.recordingGainNode);
+        this.state = RecorderState.Ready;
         this.onready();
       });
     })
@@ -343,7 +365,20 @@ class Recorder {
     }
   }
 
-  start() {}
+  /**
+   * Connects the internal gain nodes to start recording. Must be called
+   * after init. May throw exceptions from the underlyling AudioNode.connect
+   *
+   * @method Recorder#start
+   */
+  start() {
+    if (this.state !== RecorderState.Ready || !this.sourceNode) {
+      return;
+    }
+    this.state = RecorderState.Recording;
+    this.sourceNode.connect(this.monitorGainNode);
+    this.sourceNode.connect(this.recordingGainNode);
+  }
 
   /**
    * Emit recorded data portion to let &lt;code>OutgoingMessage&lt;/code> instance get recorder data.
@@ -367,13 +402,13 @@ module.exports = Recorder;</code></pre>
 </div>
 
 <nav>
-    <h2><a href="index.html">Home</a></h2><h3>Classes</h3><ul><li><a href="IncomingImage.html">IncomingImage</a></li><li><a href="IncomingMessage.html">IncomingMessage</a></li><li><a href="OutgoingImage.html">OutgoingImage</a></li><li><a href="OutgoingMessage.html">OutgoingMessage</a></li><li><a href="Sdk.html">Sdk</a></li><li><a href="Session.html">Session</a></li></ul><h3>Interfaces</h3><ul><li><a href="Decoder.html">Decoder</a></li><li><a href="Encoder.html">Encoder</a></li><li><a href="Player.html">Player</a></li><li><a href="Recorder.html">Recorder</a></li></ul><h3>Events</h3><ul><li><a href="Decoder.html#event:decode">decode</a></li><li><a href="IncomingImage.html#event:image">image</a></li><li><a href="IncomingImage.html#event:image_thumbnail">image_thumbnail</a></li><li><a href="IncomingMessage.html#event:incoming_voice_data">incoming_voice_data</a></li><li><a href="IncomingMessage.html#event:incoming_voice_data_decoded">incoming_voice_data_decoded</a></li><li><a href="IncomingMessage.html#event:incoming_voice_did_start">incoming_voice_did_start</a></li><li><a href="IncomingMessage.html#event:incoming_voice_did_stop">incoming_voice_did_stop</a></li><li><a href="OutgoingImage.html#event:error">error</a></li><li><a href="OutgoingImage.html#event:image_preview_data">image_preview_data</a></li><li><a href="OutgoingImage.html#event:thumbnail_preview_data">thumbnail_preview_data</a></li><li><a href="OutgoingMessage.html#event:data">data</a></li><li><a href="OutgoingMessage.html#event:data_encoded">data_encoded</a></li><li><a href="Session.html#event:dispatch_call_status">dispatch_call_status</a></li><li><a href="Session.html#event:error">error</a></li><li><a href="Session.html#event:incoming_image">incoming_image</a></li><li><a href="Session.html#event:incoming_location">incoming_location</a></li><li><a href="Session.html#event:incoming_text_message">incoming_text_message</a></li><li><a href="Session.html#event:incoming_voice_data">incoming_voice_data</a></li><li><a href="Session.html#event:incoming_voice_data_decoded">incoming_voice_data_decoded</a></li><li><a href="Session.html#event:incoming_voice_did_start">incoming_voice_did_start</a></li><li><a href="Session.html#event:incoming_voice_did_stop">incoming_voice_did_stop</a></li><li><a href="Session.html#event:incoming_voice_fail_start">incoming_voice_fail_start</a></li><li><a href="Session.html#event:incoming_voice_will_start">incoming_voice_will_start</a></li><li><a href="Session.html#event:outgoing_voice_did_stop">outgoing_voice_did_stop</a></li><li><a href="Session.html#event:session_connect">session_connect</a></li><li><a href="Session.html#event:session_connection_lost">session_connection_lost</a></li><li><a href="Session.html#event:session_disconnect">session_disconnect</a></li><li><a href="Session.html#event:session_fail_connect">session_fail_connect</a></li><li><a href="Session.html#event:session_start_connect">session_start_connect</a></li><li><a href="Session.html#event:status">status</a></li></ul>
+    <h2><a href="index.html">Home</a></h2><h3>Classes</h3><ul><li><a href="IncomingImage.html">IncomingImage</a></li><li><a href="IncomingMessage.html">IncomingMessage</a></li><li><a href="OpusReplayRecorder.html">OpusReplayRecorder</a></li><li><a href="OutgoingImage.html">OutgoingImage</a></li><li><a href="OutgoingMessage.html">OutgoingMessage</a></li><li><a href="PacedReplay.html">PacedReplay</a></li><li><a href="ReplayRecorder.html">ReplayRecorder</a></li><li><a href="Sdk.html">Sdk</a></li><li><a href="Session.html">Session</a></li></ul><h3>Interfaces</h3><ul><li><a href="Decoder.html">Decoder</a></li><li><a href="Encoder.html">Encoder</a></li><li><a href="Player.html">Player</a></li><li><a href="Recorder.html">Recorder</a></li></ul><h3>Events</h3><ul><li><a href="Decoder.html#event:decode">decode</a></li><li><a href="IncomingImage.html#event:image">image</a></li><li><a href="IncomingImage.html#event:image_thumbnail">image_thumbnail</a></li><li><a href="IncomingMessage.html#event:incoming_voice_data">incoming_voice_data</a></li><li><a href="IncomingMessage.html#event:incoming_voice_data_decoded">incoming_voice_data_decoded</a></li><li><a href="IncomingMessage.html#event:incoming_voice_did_start">incoming_voice_did_start</a></li><li><a href="IncomingMessage.html#event:incoming_voice_did_stop">incoming_voice_did_stop</a></li><li><a href="OutgoingImage.html#event:error">error</a></li><li><a href="OutgoingImage.html#event:image_preview_data">image_preview_data</a></li><li><a href="OutgoingImage.html#event:thumbnail_preview_data">thumbnail_preview_data</a></li><li><a href="OutgoingMessage.html#event:data">data</a></li><li><a href="OutgoingMessage.html#event:data_encoded">data_encoded</a></li><li><a href="OutgoingMessage.html#event:replay_progress">replay_progress</a></li><li><a href="OutgoingMessage.html#event:stop_failed">stop_failed</a></li><li><a href="OutgoingMessage.html#event:stopped">stopped</a></li><li><a href="OutgoingMessage.html#event:stream_ended">stream_ended</a></li><li><a href="OutgoingMessage.html#event:stream_failed">stream_failed</a></li><li><a href="OutgoingMessage.html#event:stream_started">stream_started</a></li><li><a href="Session.html#event:dispatch_call_status">dispatch_call_status</a></li><li><a href="Session.html#event:error">error</a></li><li><a href="Session.html#event:incoming_image">incoming_image</a></li><li><a href="Session.html#event:incoming_location">incoming_location</a></li><li><a href="Session.html#event:incoming_text_message">incoming_text_message</a></li><li><a href="Session.html#event:incoming_voice_data">incoming_voice_data</a></li><li><a href="Session.html#event:incoming_voice_data_decoded">incoming_voice_data_decoded</a></li><li><a href="Session.html#event:incoming_voice_did_start">incoming_voice_did_start</a></li><li><a href="Session.html#event:incoming_voice_did_stop">incoming_voice_did_stop</a></li><li><a href="Session.html#event:incoming_voice_fail_start">incoming_voice_fail_start</a></li><li><a href="Session.html#event:incoming_voice_will_start">incoming_voice_will_start</a></li><li><a href="Session.html#event:outgoing_voice_did_stop">outgoing_voice_did_stop</a></li><li><a href="Session.html#event:session_connect">session_connect</a></li><li><a href="Session.html#event:session_connection_lost">session_connection_lost</a></li><li><a href="Session.html#event:session_disconnect">session_disconnect</a></li><li><a href="Session.html#event:session_fail_connect">session_fail_connect</a></li><li><a href="Session.html#event:session_start_connect">session_start_connect</a></li><li><a href="Session.html#event:status">status</a></li><li><a href="Session.html#event:user_profiles">user_profiles</a></li></ul>
 </nav>
 
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc/jsdoc">JSDoc 3.6.10</a> on Sat Oct 10 2026 20:42:36 GMT-0500 (Central Daylight Time)
+    Documentation generated by <a href="https://github.com/jsdoc/jsdoc">JSDoc 4.0.5</a> on Sat Dec 12 2026 15:04:29 GMT-0600 (Central Standard Time)
 </footer>
 
 <script> prettyPrint(); </script>

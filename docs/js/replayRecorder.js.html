@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <title>JSDoc: Source: replayRecorder.js</title>
+
+    <script src="scripts/prettify/prettify.js"> </script>
+    <script src="scripts/prettify/lang-css.js"> </script>
+    <!--[if lt IE 9]>
+      <script src="//html5shiv.googlecode.com/svn/trunk/html5.js"></script>
+    <![endif]-->
+    <link type="text/css" rel="stylesheet" href="styles/prettify-tomorrow.css">
+    <link type="text/css" rel="stylesheet" href="styles/jsdoc-default.css">
+</head>
+
+<body>
+
+<div id="main">
+
+    <h1 class="page-title">Source: replayRecorder.js</h1>
+
+    
+
+
+
+    
+    <section>
+        <article>
+            <pre class="prettyprint source linenums"><code>const Constants = require('./constants');
+const PacedReplay = require('./pacedReplay');
+
+/**
+ * @implements Recorder
+ * @classdesc A &lt;code>Recorder&lt;/code> that plays back PCM already in memory instead of opening the microphone,
+ * at the pace it was captured, so a recorded announcement can be sent through &lt;code>Session.startVoiceMessage&lt;/code>
+ * like a live one. The samples are handed to the message's encoder one frame per frame interval.
+ * For audio that is already Opus, see &lt;code>OpusReplayRecorder&lt;/code>.
+ *
+ * Hand an instance to &lt;code>startVoiceMessage&lt;/code> as its recorder:
+ * @example
+var message = session.startVoiceMessage({
+  channels: ['Baker Street 221B', 'Reichenbach Falls'],
+  recorder: new ZCC.ReplayRecorder(
+    recordedPcm,   // Float32Array, mono, -1..1
+    48000          // the rate the samples were captured at
+  )
+});
+message.on('replay_progress', function(sentMs, totalMs) { ... });
+// the message stops itself once the last sample has gone out; the outcome
+// arrives through the message's 'stopped' or 'stop_failed' event
+message.on('stopped', function(result) { ... });
+message.on('stop_failed', function(err) { ... });
+ **/
+class ReplayRecorder extends PacedReplay {
+  /**
+   * @param {Float32Array} samples mono PCM in the -1..1 range
+   * @param {Number} sampleRate the rate the samples were captured at
+   */
+  constructor(samples, sampleRate) {
+    if (!(samples instanceof Float32Array) || !samples.length ||
+      typeof sampleRate !== 'number' || !(sampleRate > 0)) {
+      throw new Error(Constants.ERROR_NOT_ENOUGH_PARAMS);
+    }
+    super();
+    this.samples = samples;
+    this.sampleRate = sampleRate;
+    this.setFrameMs(PacedReplay.DEFAULT_FRAME_MS);
+  }
+
+  /**
+   * Called by the outgoing message before &lt;code>init()&lt;/code> with its options and encoder:
+   * the frames go out at the message's frame size, and the encoder is told when the audio is over.
+   * @param {object} options the outgoing message options
+   * @param {object} encoder the message's encoder
+   */
+  attach(options, encoder) {
+    super.attach(options, encoder);
+    this.setFrameMs(options.encoderFrameSize || PacedReplay.DEFAULT_FRAME_MS);
+  }
+
+  setFrameMs(frameMs) {
+    this.frameMs = frameMs;
+    this.chunkSamples = Math.max(1, Math.round(this.sampleRate * this.frameMs / 1000));
+  }
+
+  getSampleRate() {
+    return this.sampleRate;
+  }
+
+  get frameCount() {
+    return Math.ceil(this.samples.length / this.chunkSamples);
+  }
+
+  // Samples handed over so far.
+  get position() {
+    return Math.min(this.frameIndex * this.chunkSamples, this.samples.length);
+  }
+
+  get durationMs() {
+    return this.samples.length / this.sampleRate * 1000;
+  }
+
+  get sentMs() {
+    return this.position / this.sampleRate * 1000;
+  }
+
+  deliver(index) {
+    // A copy, not a view: posting a view to the encoder worker would clone the
+    // whole recording's buffer with every chunk.
+    const chunk = this.samples.slice(index * this.chunkSamples, (index + 1) * this.chunkSamples);
+    this.ondata([chunk]);
+  }
+}
+
+module.exports = ReplayRecorder;
+</code></pre>
+        </article>
+    </section>
+
+
+
+
+</div>
+
+<nav>
+    <h2><a href="index.html">Home</a></h2><h3>Classes</h3><ul><li><a href="IncomingImage.html">IncomingImage</a></li><li><a href="IncomingMessage.html">IncomingMessage</a></li><li><a href="OpusReplayRecorder.html">OpusReplayRecorder</a></li><li><a href="OutgoingImage.html">OutgoingImage</a></li><li><a href="OutgoingMessage.html">OutgoingMessage</a></li><li><a href="PacedReplay.html">PacedReplay</a></li><li><a href="ReplayRecorder.html">ReplayRecorder</a></li><li><a href="Sdk.html">Sdk</a></li><li><a href="Session.html">Session</a></li></ul><h3>Interfaces</h3><ul><li><a href="Decoder.html">Decoder</a></li><li><a href="Encoder.html">Encoder</a></li><li><a href="Player.html">Player</a></li><li><a href="Recorder.html">Recorder</a></li></ul><h3>Events</h3><ul><li><a href="Decoder.html#event:decode">decode</a></li><li><a href="IncomingImage.html#event:image">image</a></li><li><a href="IncomingImage.html#event:image_thumbnail">image_thumbnail</a></li><li><a href="IncomingMessage.html#event:incoming_voice_data">incoming_voice_data</a></li><li><a href="IncomingMessage.html#event:incoming_voice_data_decoded">incoming_voice_data_decoded</a></li><li><a href="IncomingMessage.html#event:incoming_voice_did_start">incoming_voice_did_start</a></li><li><a href="IncomingMessage.html#event:incoming_voice_did_stop">incoming_voice_did_stop</a></li><li><a href="OutgoingImage.html#event:error">error</a></li><li><a href="OutgoingImage.html#event:image_preview_data">image_preview_data</a></li><li><a href="OutgoingImage.html#event:thumbnail_preview_data">thumbnail_preview_data</a></li><li><a href="OutgoingMessage.html#event:data">data</a></li><li><a href="OutgoingMessage.html#event:data_encoded">data_encoded</a></li><li><a href="OutgoingMessage.html#event:replay_progress">replay_progress</a></li><li><a href="OutgoingMessage.html#event:stop_failed">stop_failed</a></li><li><a href="OutgoingMessage.html#event:stopped">stopped</a></li><li><a href="OutgoingMessage.html#event:stream_ended">stream_ended</a></li><li><a href="OutgoingMessage.html#event:stream_failed">stream_failed</a></li><li><a href="OutgoingMessage.html#event:stream_started">stream_started</a></li><li><a href="Session.html#event:dispatch_call_status">dispatch_call_status</a></li><li><a href="Session.html#event:error">error</a></li><li><a href="Session.html#event:incoming_image">incoming_image</a></li><li><a href="Session.html#event:incoming_location">incoming_location</a></li><li><a href="Session.html#event:incoming_text_message">incoming_text_message</a></li><li><a href="Session.html#event:incoming_voice_data">incoming_voice_data</a></li><li><a href="Session.html#event:incoming_voice_data_decoded">incoming_voice_data_decoded</a></li><li><a href="Session.html#event:incoming_voice_did_start">incoming_voice_did_start</a></li><li><a href="Session.html#event:incoming_voice_did_stop">incoming_voice_did_stop</a></li><li><a href="Session.html#event:incoming_voice_fail_start">incoming_voice_fail_start</a></li><li><a href="Session.html#event:incoming_voice_will_start">incoming_voice_will_start</a></li><li><a href="Session.html#event:outgoing_voice_did_stop">outgoing_voice_did_stop</a></li><li><a href="Session.html#event:session_connect">session_connect</a></li><li><a href="Session.html#event:session_connection_lost">session_connection_lost</a></li><li><a href="Session.html#event:session_disconnect">session_disconnect</a></li><li><a href="Session.html#event:session_fail_connect">session_fail_connect</a></li><li><a href="Session.html#event:session_start_connect">session_start_connect</a></li><li><a href="Session.html#event:status">status</a></li><li><a href="Session.html#event:user_profiles">user_profiles</a></li></ul>
+</nav>
+
+<br class="clear">
+
+<footer>
+    Documentation generated by <a href="https://github.com/jsdoc/jsdoc">JSDoc 4.0.5</a> on Sat Dec 12 2026 15:04:29 GMT-0600 (Central Standard Time)
+</footer>
+
+<script> prettyPrint(); </script>
+<script src="scripts/linenumber.js"> </script>
+</body>
+</html>
