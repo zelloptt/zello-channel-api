@@ -33,6 +33,7 @@ const bareSession = (options) => {
   session.emit = () => {};
   session.wasOnline = false;
   session.channelConfigurationErrors = new Set();
+  session.excludedChannels = [];
   session.channelStatuses = {};
   session.channelsReadyDeferred = null;
   session.incomingMessages = {};
@@ -56,8 +57,115 @@ afterEach(() => {
 });
 
 describe('Session channels', () => {
-  it('still requires a channel when channels is omitted', () => {
-    expect(() => new Session(credentials)).toThrow(Constants.ERROR_NOT_ENOUGH_PARAMS);
+  it('joins the contact list channels when channel and channels are omitted', () => {
+    const session = new Session(credentials);
+    expect(session.joinContactListChannels).toBe(true);
+    expect(session.options.channel).toBeUndefined();
+    expect(session.options.channels).toEqual([]);
+  });
+
+  it('starts from the excluded channels the app stored', () => {
+    const session = new Session(Object.assign({ excludeChannels: ['Night Shift', '', 7] }, credentials));
+    expect(session.excludedChannels).toEqual(['Night Shift']);
+  });
+
+  it('requires channels for a listen-only session', () => {
+    expect(() => new Session(Object.assign({ listenOnly: true }, credentials))).toThrow(Constants.ERROR_NOT_ENOUGH_PARAMS);
+  });
+
+  it('takes the channels from each logon reply when it joins the contact list channels', () => {
+    const session = bareSession({ channels: [] });
+    session.joinContactListChannels = true;
+    let reply;
+    session.sendCommand = (params, callback) => {
+      session.sent.push(params);
+      reply = callback;
+    };
+    session.doLogon();
+    expect(session.sent[0]).not.toHaveProperty('channels');
+    expect(session.channelsReady).toBe(false);
+
+    reply(null, { seq: 1, success: true, channels: ['Ops', 'Dock'], channels_truncated: true });
+    expect(session.options.channels).toEqual(['Ops', 'Dock']);
+    expect(session.channelsTruncated).toBe(true);
+    expect(session.channelsReady).toBe(false);
+    session.jsonDataHandler({ command: 'on_channel_status', channel: 'Ops', status: 'online' });
+    session.jsonDataHandler({ command: 'on_channel_status', channel: 'Dock', status: 'online' });
+    expect(session.channelsReady).toBe(true);
+
+    // a later logon asks again and the server's list replaces the old one
+    session.doLogon();
+    expect(session.sent[1]).not.toHaveProperty('channels');
+    reply(null, { seq: 2, success: true, channels: ['Ops'] });
+    expect(session.options.channels).toEqual(['Ops']);
+    expect(session.channelsTruncated).toBe(false);
+  });
+
+  // A contact list session whose connect_channel / disconnect_channel replies the
+  // test hands back through reply.
+  const contactListSession = () => {
+    const session = bareSession({ channels: ['Ops', 'Dock'] });
+    session.joinContactListChannels = true;
+    session.logonChannelsPending = false;
+    session.sendCommandWithCallback = Session.prototype.sendCommandWithCallback;
+    const replies = [];
+    session.sendCommand = (params, callback) => {
+      session.sent.push(params);
+      replies.push(callback);
+    };
+    session.jsonDataHandler({ command: 'on_channel_status', channel: 'Ops', status: 'online' });
+    session.jsonDataHandler({ command: 'on_channel_status', channel: 'Dock', status: 'online' });
+    return { session, replies };
+  };
+
+  it('adds a channel it connects, spelled as the server names it', async () => {
+    const { session, replies } = contactListSession();
+    const done = session.connectChannel('night shift');
+    expect(session.sent[0]).toMatchObject({ command: 'connect_channel', channel: 'night shift' });
+    replies[0](null, { success: true, channel: 'Night Shift' });
+    await expect(done).resolves.toEqual({ success: true, channel: 'Night Shift' });
+    expect(session.options.channels).toEqual(['Ops', 'Dock', 'Night Shift']);
+    // the new channel is not ready until it reports
+    expect(session.channelsReady).toBe(false);
+    session.jsonDataHandler({ command: 'on_channel_status', channel: 'Night Shift', status: 'online' });
+    expect(session.channelsReady).toBe(true);
+  });
+
+  it('sends the excluded channels with each logon and keeps the list current', async () => {
+    const { session, replies } = contactListSession();
+    session.excludedChannels = ['Night Shift'];
+    session.doLogon();
+    expect(session.sent[0]).toMatchObject({ command: 'logon', exclude_channels: ['Night Shift'] });
+
+    const disconnected = session.disconnectChannel('Dock');
+    replies[1](null, { success: true, channel: 'Dock' });
+    await disconnected;
+    expect(session.excludedChannels).toEqual(['Night Shift', 'Dock']);
+
+    const connected = session.connectChannel('night shift');
+    replies[2](null, { success: true, channel: 'Night Shift' });
+    await connected;
+    expect(session.excludedChannels).toEqual(['Dock']);
+  });
+
+  it('drops a channel it disconnects, with its status', async () => {
+    const { session, replies } = contactListSession();
+    const callback = jest.fn();
+    const done = session.disconnectChannel('DOCK', callback);
+    replies[0](null, { success: true, channel: 'Dock' });
+    await done;
+    expect(callback).toHaveBeenCalledWith(null, { success: true, channel: 'Dock' });
+    expect(session.options.channels).toEqual(['Ops']);
+    expect(session.getChannelStatus('Dock')).toBeUndefined();
+    expect(session.channelsReady).toBe(true);
+  });
+
+  it('leaves the channels alone when the server refuses', async () => {
+    const { session, replies } = contactListSession();
+    const done = session.disconnectChannel('Ops');
+    replies[0]('channel cannot be disconnected');
+    await expect(done).rejects.toBe('channel cannot be disconnected');
+    expect(session.options.channels).toEqual(['Ops', 'Dock']);
   });
 
   it('fills channels with the single channel', () => {
