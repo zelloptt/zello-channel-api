@@ -10,6 +10,6 @@ To get started check out these resources:
 * [Zello Channel SDKs](sdks) &mdash; plug and play open source SDKs for iOS, Android, and web browser
 * [Zello Channel API](API.md) &mdash; API specification to build your own client
 
-This API is currently in __beta__ and subject to change. If you encounter any issues please [submit an issue](https://github.com/zelloptt/zello-channel-api/issues) via Github.
+If you encounter any issues, please [submit an issue](https://github.com/zelloptt/zello-channel-api/issues) via Github.
 
 

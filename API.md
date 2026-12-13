@@ -1,9 +1,6 @@
 # Zello Channel API specification
 [WebSocket](http://www.websocket.org/aboutwebsocket.html) based API to connect to Zello channels
 
-Version 1.0
-
-
 ## Overview
 
 This document is intended for developers interested in implementation of their own Zello Channel API client connecting to Zello channels. If you want to integrate Zello into your iOS or Android app, check out the [Zello SDK](https://sdk.zello.com/) instead.

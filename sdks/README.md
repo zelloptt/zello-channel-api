@@ -13,7 +13,7 @@ The [protocol specification](https://github.com/zelloptt/zello-channel-api/blob/
 
 ## Current Version
 
-The Zello Channels SDK 0.5 is currently in beta.
+See [releases](https://github.com/zelloptt/zello-channel-api/releases) for the latest version.
 
 ## Installation
 
