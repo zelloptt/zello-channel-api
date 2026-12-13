@@ -1,7 +1,7 @@
 # Zello Channel API specification
 [WebSocket](http://www.websocket.org/aboutwebsocket.html) based API to connect to Zello channels
 
-Version 1.0
+Version 2.7.0
 
 
 ## Overview
