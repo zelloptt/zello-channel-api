@@ -31,10 +31,25 @@ const Promise = require('q');
 const Constants = require('./constants');
 const Utils = require('./utils');
 
+// Only an open socket takes data: sending on one still connecting throws.
+const isOpen = (socket) => !!socket &amp;&amp; socket.readyState === WebSocket.OPEN;
+
 const MIN_HEARTBEAT_INTERVAL_MS = 10 * 1000;
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 30 * 1000;
 
 const isChannelName = (value) => typeof value === 'string' &amp;&amp; value.length > 0;
+
+// The dispatch methods take an optional channel before the optional callback:
+// method(args..., 'Channel', cb), method(args..., cb), or method(args...).
+const parseChannelOrCallback = (channelOrCallback, userCallback) => {
+  if (Utils.isFunction(channelOrCallback)) {
+    return {channel: undefined, callback: channelOrCallback};
+  }
+  return {
+    channel: isChannelName(channelOrCallback) ? channelOrCallback : undefined,
+    callback: userCallback
+  };
+};
 
 /**
  * @classdesc Session class to start a session with the Zello server and interact with it using
@@ -52,7 +67,12 @@ const isChannelName = (value) => typeof value === 'string' &amp;&amp; value.leng
   connectTimeoutMs: 60000,
   autoSendAudio: true,
   noPersistentPlayer: false,
-  language: 'en'
+  muteIncomingAudio: false,
+  language: 'en',
+  features: {
+    transcriptions: true,
+    profiles: true
+  }
 );
  **/
 class Session extends Emitter {
@@ -60,6 +80,7 @@ class Session extends Emitter {
    * @param {object} options session options. Options can also include &lt;code>player&lt;/code>, &lt;code>decoder&lt;/code>, &lt;code>recorder&lt;/code> and &lt;code>encoder&lt;/code> overrides.
    * &lt;code>options.channels&lt;/code> is the list of channel names to connect to. When it is omitted, the session connects to &lt;code>options.channel&lt;/code> only and stores that name as a one-item list.
    * &lt;code>options.channel&lt;/code> is the default channel for outgoing messages. It must be a channel name, and one of &lt;code>options.channels&lt;/code> when both are set. When &lt;code>options.channels&lt;/code> is set and &lt;code>options.channel&lt;/code> is omitted, there is no default until the caller sets one.
+   * &lt;code>options.muteIncomingAudio&lt;/code> keeps incoming voice messages silent while still raising their events, for a session that only sends.
    * @return {ZCC.Session} &lt;code>ZCC.Session&lt;/code> instance
    **/
   constructor(options) {
@@ -71,7 +92,8 @@ class Session extends Emitter {
       connectRetryTimeoutMs: 1000,
       connectTimeoutMs: 60000,
       autoSendAudio: true,
-      noPersistentPlayer: false
+      noPersistentPlayer: false,
+      muteIncomingAudio: false
     }, options);
     Object.assign(this.options, Session.prepareChannels(this.options));
     this.callbacks = {};
@@ -93,6 +115,9 @@ class Session extends Emitter {
     this.heartbeatConsecutiveMissedAcksThreshold = this.options.clientPing?.consecutiveMissedPongsThreshold;
     this.heartbeatEnabled = !!this.heartbeatIntervalMs &amp;&amp; !!this.heartbeatConsecutiveMissedAcksThreshold;
     this.selfDisconnect = false;
+    // Set by disconnect() until the next connect(): a reconnect attempt that
+    // fails in between must not arm another.
+    this.disconnectRequested = false;
     this.incomingMessages = {};
     this.activeOutgoingMessage = null;
     this.activeOutgoingImage = null;
@@ -100,6 +125,10 @@ class Session extends Emitter {
     this.reconnectTimeout = null;
     this.connectTimeout = null;
     this.channelConfigurationErrors = new Set();
+    // The last on_channel_status per channel, and one promise shared by
+    // every caller waiting for all joined channels to report.
+    this.channelStatuses = {};
+    this.channelsReadyDeferred = null;
     this.heartbeatTimer = null;
     this.heartbeatAwaitingServerAck = false;
     this.heartbeatMissedAck = 0;
@@ -118,6 +147,105 @@ class Session extends Emitter {
 
   get channelConfigurationError() {
     return this.channelConfigurationErrors.size === this.options.channels.length;
+  }
+
+  /**
+   * The last status the server reported for a channel, or &lt;code>undefined&lt;/code> before the first one.
+   *
+   * @param {String} channel channel name
+   * @return {Object} the &lt;code>on_channel_status&lt;/code> payload (&lt;code>status&lt;/code>, &lt;code>users_online&lt;/code>, ...)
+   */
+  getChannelStatus(channel) {
+    return this.channelStatuses[channel];
+  }
+
+  /**
+   * Whether every channel the session joined has reported a status since logon.
+   * A stream opened before a channel is ready is refused by the server.
+   *
+   * @return {Boolean}
+   */
+  get channelsReady() {
+    return this.options.channels.every((channel) => this.channelStatuses[channel] !== undefined);
+  }
+
+  /**
+   * Resolves once every joined channel has reported a status, or after &lt;code>timeoutMs&lt;/code>,
+   * or when the session disconnects. Resolves with &lt;code>channelsReady&lt;/code>.
+   *
+   * @param {Number} [timeoutMs] how long to wait at most; waits indefinitely when omitted
+   * @return {Promise&lt;Boolean>}
+   * @example
+session.connect()
+  .then(() => session.whenChannelsReady(4000))
+  .then((ready) => session.startVoiceMessage());
+   */
+  whenChannelsReady(timeoutMs) {
+    if (this.channelsReady) {
+      return Promise.resolve(true);
+    }
+    if (!this.channelsReadyDeferred) {
+      this.channelsReadyDeferred = Promise.defer();
+    }
+    const ready = this.channelsReadyDeferred.promise;
+    if (timeoutMs === undefined) {
+      return ready;
+    }
+    const timeout = Promise.defer();
+    const timer = setTimeout(() => timeout.resolve(this.channelsReady), timeoutMs);
+    return Promise.race([ready, timeout.promise]).finally(() => clearTimeout(timer));
+  }
+
+  /**
+   * Fetches the contact list of the logged-in user: the users it can reach
+   * (with display names and last known presence) and the channels it belongs
+   * to. Not available to anonymous or listen-only sessions.
+   *
+   * @param {function} [userCallback] callback that is fired with the contact list or an error
+   * @return {promise} promise that resolves with &lt;code>{ users, channels }&lt;/code> and rejects if
+   *                   the server refused the request
+   * @example
+   * session.getContacts().then(({ users, channels }) => {
+   *   users.forEach((u) => console.log(u.username, u.display_name, u.status));
+   *   channels.forEach((c) => console.log(c.name, c.dispatch, c.team));
+   * });
+   **/
+  getContacts(userCallback = null) {
+    return this.sendCommandWithCallback('get_contacts', {}, userCallback);
+  }
+
+  /**
+   * Fetches the users currently connected to a channel, whether or not they
+   * are in the account's contact list. The reply is the online roster, not
+   * the channel's full membership. The channel must be one of the session's
+   * channels.
+   *
+   * @param {String} [channel] channel name; defaults to the session's channel option
+   * @param {function} [userCallback] callback that is fired with the user list or an error
+   * @return {promise} promise that resolves with &lt;code>{ users }&lt;/code> and rejects if
+   *                   the server refused the request
+   * @example
+   * session.getChannelUsers().then(({ users }) => {
+   *   users.forEach((u) => console.log(u.username, u.display_name, u.dispatcher));
+   * });
+   **/
+  getChannelUsers(channel = null, userCallback = null) {
+    return this.sendChannelCommand('get_channel_users', { channel }, userCallback);
+  }
+
+  // Wakes every caller of whenChannelsReady with the current readiness.
+  settleChannelsReady() {
+    if (this.channelsReadyDeferred) {
+      this.channelsReadyDeferred.resolve(this.channelsReady);
+      this.channelsReadyDeferred = null;
+    }
+  }
+
+  // A fresh logon joins the channels again, so earlier statuses no longer
+  // describe them.
+  resetChannelsReady() {
+    this.channelStatuses = {};
+    this.settleChannelsReady();
   }
 
   static prepareChannels(options) {
@@ -166,6 +294,40 @@ class Session extends Emitter {
     throw new Error(Constants.ERROR_NOT_ENOUGH_PARAMS);
   }
 
+  /**
+   * The recipient of a message: &lt;code>{username}&lt;/code> for a 1:1 message, else &lt;code>{channel}&lt;/code>
+   * resolved like &lt;code>resolveChannel&lt;/code>.
+   *
+   * @param {object} options message options; &lt;code>username&lt;/code> cannot be combined with
+   * &lt;code>channel&lt;/code> or &lt;code>channels&lt;/code>
+   * @return {object} &lt;code>{username}&lt;/code> or &lt;code>{channel}&lt;/code>
+   */
+  resolveTarget(options = {}) {
+    if (options.username === undefined) {
+      return {channel: this.resolveChannel(options.channel)};
+    }
+    if (typeof options.username !== 'string' || !options.username) {
+      throw new Error(Constants.ERROR_NOT_ENOUGH_PARAMS);
+    }
+    if (options.channel !== undefined || options.channels !== undefined) {
+      throw new Error(Constants.ERROR_USERNAME_WITH_CHANNEL);
+    }
+    return {username: options.username};
+  }
+
+  sendMessageCommand(command, options, userCallback) {
+    let target;
+    try {
+      target = this.resolveTarget(options);
+    } catch (err) {
+      if (typeof userCallback === 'function') {
+        userCallback.apply(this, [err]);
+      }
+      return Promise.reject(err);
+    }
+    return this.sendCommandWithCallback(command, Object.assign({}, options, target), userCallback);
+  }
+
   sendChannelCommand(command, options, userCallback) {
     let channel;
     try {
@@ -205,6 +367,7 @@ session.connect(function(err, result) {
 });
    ***/
   connect(userCallback = null) {
+    this.disconnectRequested = false;
     return this.connectOrReconnect(userCallback);
   }
 
@@ -230,7 +393,12 @@ session.connect(function(err, result) {
       this.emit(
         this.channelConfigurationError ? Constants.EVENT_SESSION_DISCONNECT : Constants.EVENT_SESSION_FAIL_CONNECT
       );
-      return dfd.reject('Failed to connect');
+      const error = 'Failed to connect';
+      if (typeof userCallback === 'function') {
+        userCallback.apply(this, [error]);
+      }
+      dfd.reject(error);
+      return dfd.promise;
     }
     if (this.connectAttempts === this.maxConnectAttempts) {
       /**
@@ -257,8 +425,10 @@ session.connect(function(err, result) {
         dfd.resolve(result);
       })
       .catch((err) => {
-        this.disconnect(); // this prevents reconnect on ws.close event
-        if (this.connectAttempts) {
+        const leaving = this.disconnectRequested;
+        // closes the failed socket without cancelling the retries left
+        this.closeConnection();
+        if (this.connectAttempts &amp;&amp; !leaving) {
           this.clearExistingReconnectTimeout();
           this.reconnectTimeout = setTimeout(() => {
             this.connectOrReconnect(userCallback, isReconnect);
@@ -330,6 +500,10 @@ session.connect(function(err, result) {
          * @param {string} error Error description
          */
         this.emit(Constants.EVENT_SESSION_CONNECTION_LOST, closeEvent.reason);
+        // a listener may have called disconnect()
+        if (this.disconnectRequested) {
+          return;
+        }
         this.clearExistingReconnectTimeout();
         this.reconnectTimeout = setTimeout(() => {
           this.connectOrReconnect(null, true);
@@ -401,6 +575,7 @@ session.connect(function(err, result) {
   }
 
   doLogon(refreshToken = '') {
+    this.resetChannelsReady();
     let dfd = Promise.defer();
     let params = {
       'command': 'logon',
@@ -456,12 +631,25 @@ session.connect(function(err, result) {
    * Closes session and disconnects from zello server. To start session again you need to call &lt;code>session.connect&lt;/code>
    */
   disconnect() {
-    this.selfDisconnect = true;
+    this.disconnectRequested = true;
+    this.closeConnection();
+  }
+
+  // closeConnection tears the connection down without cancelling the session,
+  // so a failed attempt keeps the retries it has left.
+  closeConnection() {
+    // A reconnect armed by a dropped socket would otherwise outlive this
+    // call and open a socket nobody asked for.
+    this.clearExistingReconnectTimeout();
     this.clearConnectTimeout();
     this.stopHeartbeat();
-    if (this.wsConnection) {
+    if (this.wsConnection &amp;&amp; this.wsConnection.readyState !== WebSocket.CLOSED) {
+      // Only a socket not yet closed will fire the close event that
+      // selfDisconnect tells apart from a drop; a closed one already did.
+      this.selfDisconnect = true;
       this.wsConnection.close();
     }
+    this.settleChannelsReady();
   }
 
   wsBinaryDataHandler(data) {
@@ -530,12 +718,21 @@ session.connect(function(err, result) {
               break;
           }
         }
+        if (typeof jsonData.channel === 'string') {
+          this.channelStatuses[jsonData.channel] = jsonData;
+          if (this.channelsReady) {
+            this.settleChannelsReady();
+          }
+        }
         this.emit(Constants.EVENT_STATUS, jsonData);
         break;
       case 'on_stream_start':
         const incomingMessage = new library.IncomingMessage(jsonData, this);
         this.incomingMessages[jsonData.stream_id] = incomingMessage;
         incomingMessage.init().then(() => {
+          if (this.options.muteIncomingAudio) {
+            incomingMessage.mute(true);
+          }
           /**
            * Incoming voice message is about to start.
            * @event Session#incoming_voice_will_start
@@ -561,9 +758,13 @@ session.connect(function(err, result) {
          * Outgoing voice message stopped by the server
          * @event Session#outgoing_voice_did_stop
          * @param {number} streamId unique identifier of the stream which has been stopped
+         * @param {string} [channel] the channel the stream was on, when it belongs to the active outgoing message
          */
         if (!this.incomingMessages[jsonData.stream_id]) {
-          this.emit(Constants.EVENT_OUTGOING_VOICE_DID_STOP, jsonData.stream_id);
+          const endedChannel = this.activeOutgoingMessage
+            ? this.activeOutgoingMessage.streamEnded(jsonData.stream_id)
+            : undefined;
+          this.emit(Constants.EVENT_OUTGOING_VOICE_DID_STOP, jsonData.stream_id, endedChannel);
           break;
         }
         /**
@@ -600,6 +801,24 @@ session.connect(function(err, result) {
         break;
       case 'on_transcription':
         this.emit(Constants.EVENT_TRANSCRIPTION, jsonData);
+        break;
+      case 'on_user_profiles':
+        /**
+         * Profiles of users the session has encountered (message authors,
+         * channel members, contacts), one batch at a time. Delivered only
+         * when the session was created with
+         * &lt;code>features: { profiles: true }&lt;/code>. A user without a profile
+         * gets no entry; an entry without picture fields and without
+         * &lt;code>profile_ts&lt;/code> retracts a profile sent earlier.
+         * @event Session#user_profiles
+         * @param {Array&lt;Object>} profiles user profile JSON objects, each with:
+         * @property {string} username user name the profile belongs to.
+         * @property {string} display_name name to show for the user.
+         * @property {string} [profile_picture] profile picture URL.
+         * @property {string} [profile_picture_thumb] profile picture thumbnail URL.
+         * @property {number} [profile_ts] profile timestamp, absent when the user has no profile.
+         */
+        this.emit(Constants.EVENT_USER_PROFILES, jsonData.profiles || []);
         break;
       case 'on_dispatch_call_status':
         /**
@@ -641,7 +860,18 @@ session.connect(function(err, result) {
     delete this.callbacks[jsonData.seq];
   }
 
+  // Only an open socket takes data. Sending on one still connecting throws,
+  // and a frame the encoder flushes after a drop reaches here from the
+  // worker's message handler, where nothing catches it. A dropped command is
+  // answered with an error at once, so its promise does not wait forever.
   sendCommand(params, callback = null) {
+    if (!isOpen(this.wsConnection)) {
+      this.log(`Not connected, dropping command: ${params.command}`);
+      if (typeof callback === 'function') {
+        callback.apply(this, [Constants.ERROR_NOT_CONNECTED]);
+      }
+      return;
+    }
     if (params.seq &amp;&amp; callback) {
       this.callbacks[params.seq] = callback;
     }
@@ -649,6 +879,9 @@ session.connect(function(err, result) {
   }
 
   sendBinary(data) {
+    if (!isOpen(this.wsConnection)) {
+      return;
+    }
     this.wsConnection.send(data);
   }
 
@@ -658,6 +891,7 @@ session.connect(function(err, result) {
    * @param {object} options Options for starting the stream
    *
    * @property {String} [options.for] Optional username to send the stream to
+   * @property {String} [options.username] Optional username to send a 1:1 stream to, in place of a channel
    *
    * @param {function} [userCallback] Callback fired when the stream is started or fails to start
    *
@@ -669,11 +903,11 @@ session.connect(function(err, result) {
    * });
    */
   startStream(options = {}, userCallback = null) {
-    return this.sendChannelCommand('start_stream', options, userCallback);
+    return this.sendMessageCommand('start_stream', options, userCallback);
   }
 
   stopStream(options = {}, userCallback = null) {
-    return this.sendChannelCommand('stop_stream', options, userCallback);
+    return this.sendMessageCommand('stop_stream', options, userCallback);
   }
 
   /**
@@ -689,6 +923,24 @@ session.connect(function(err, result) {
 // use default recorder and encoder
 var outgoingMessage = session.startVoiceMessage();
 
+// send a 1:1 message to a contact instead of a channel
+var outgoingMessage = session.startVoiceMessage({
+  username: 'watson'
+});
+
+// send one message to several channels the session joined; each channel
+// reports through the message's stream_started / stream_failed events
+var outgoingMessage = session.startVoiceMessage({
+  channels: ['Baker Street 221B', 'Reichenbach Falls']
+});
+
+// send audio already in memory (a recorded announcement) at real-time pace;
+// the message stops itself after the last sample
+var outgoingMessage = session.startVoiceMessage({
+  channels: ['Baker Street 221B', 'Reichenbach Falls'],
+  recorder: new ZCC.ReplayRecorder(recordedPcm, 48000)
+});
+
 // use custom recorder
 var outgoingMessage = session.startVoiceMessage({
   recorder: CustomRecorder
@@ -700,10 +952,30 @@ var outgoingMessage = session.startVoiceMessage({
   encoder: CustomEncoder
 });
 
+// reply to a dispatch call the session holds, or broadcast to every channel user
+var outgoingMessage = session.startVoiceMessage({
+  callId: 1758300000123
+});
+var outgoingMessage = session.startVoiceMessage({
+  broadcast: true
+});
+
 // specify custom talk priority
 // standard values are talkPriorityNormal and talkPriorityLow
 var outgoingMessage = session.startVoiceMessage({
   talkPriority: ZCC.OutgoingMessage.talkPriorityNormal
+});
+
+// play a ready-to-send sound once the server accepts the stream; recording
+// starts when the returned promise settles, so the sound is not recorded
+var outgoingMessage = session.startVoiceMessage({
+  beforeRecording: function(result) {
+    var sound = new Audio('ready-to-send.wav');
+    return new Promise(function(resolve) {
+      sound.onended = resolve;
+      sound.play().catch(resolve);
+    });
+  }
 });
  **/
   startVoiceMessage(options = {}, userCallback = null) {
@@ -745,10 +1017,132 @@ var outgoingMessage = session.startVoiceMessage({
   }
 
   /**
+   * Reads the channel's stored history. Available on Zello Work networks with
+   * offline channel messages enabled; &lt;code>status&lt;/code> events report it as
+   * &lt;code>history_supported&lt;/code>. The server keeps the last 24 hours, at most
+   * 50 messages per request, and this method returns metadata only: replay a
+   * voice entry with &lt;code>playHistoryMessage&lt;/code> and fetch an image with
+   * &lt;code>getHistoryImage&lt;/code>.
+   *
+   * @param {object} [options] history options
+   * @property {Number} [options.since] Unix timestamp in milliseconds of the newest message the client
+   *                    already holds; omit or pass 0 for everything the server kept
+   * @property {String} [options.channel] channel to read, defaults to the session channel
+   * @param {function} [userCallback] callback that is fired with the history or an error
+   * @return {promise} promise that resolves with &lt;code>{success, channel, messages}&lt;/code>, oldest message
+   *                   first, each carrying &lt;code>type&lt;/code> (&lt;code>audio&lt;/code>, &lt;code>text&lt;/code>,
+   *                   &lt;code>image&lt;/code>, &lt;code>location&lt;/code> or &lt;code>alert&lt;/code>),
+   *                   &lt;code>message_id&lt;/code>, &lt;code>from&lt;/code>, &lt;code>ts&lt;/code> and the type's own
+   *                   fields; rejects on error, with &lt;code>'busy'&lt;/code> while another history request
+   *                   is still in flight and &lt;code>'not supported'&lt;/code> where history is unavailable
+   * @example
+   *
+   session.getHistory({ since: 1758300000000 }).then(function(result) {
+     result.messages.forEach(function(message) {
+       console.log(message.type, message.from, message.ts);
+     });
+   });
+   **/
+  getHistory(options = {}, userCallback = null) {
+    if (typeof options === 'function') {
+      userCallback = options;
+      options = {};
+    }
+    return this.sendChannelCommand('get_history', options, userCallback);
+  }
+
+  /**
+   * Replays one stored voice message from the channel history. The server
+   * downloads the recorded audio and delivers it like any incoming voice
+   * message: &lt;code>incoming_voice_will_start&lt;/code> fires with a message whose
+   * data carries &lt;code>message_id&lt;/code>, followed by the audio and
+   * &lt;code>incoming_voice_did_stop&lt;/code>. The playback gets its own stream id;
+   * match it to the history entry through &lt;code>message_id&lt;/code>. Cancel it
+   * with &lt;code>stopHistoryMessage&lt;/code>.
+   *
+   * @param {Number} messageId the &lt;code>message_id&lt;/code> of an &lt;code>audio&lt;/code> entry
+   *                 returned by &lt;code>getHistory&lt;/code>
+   * @param {object} [options] playback options
+   * @property {Number} [options.since] cursor to re-read the history with when the message is not in the
+   *                    most recent &lt;code>getHistory&lt;/code> result for the channel
+   * @property {String} [options.channel] channel the message belongs to, defaults to the session channel
+   * @param {function} [userCallback] callback that is fired on playback starting or an error
+   * @return {promise} promise that resolves with &lt;code>{success, message_id, stream_id}&lt;/code> once
+   *                   playback starts and rejects if it failed. One playback runs at a time; a second
+   *                   request while one is running fails with &lt;code>'busy'&lt;/code>, an entry that is not
+   *                   audio with &lt;code>'message not playable'&lt;/code>, one the server no longer holds
+   *                   with &lt;code>'no message'&lt;/code>, and one stopped before it started with
+   *                   &lt;code>'stopped'&lt;/code>
+   * @example
+   *
+   session.playHistoryMessage(22695);
+   **/
+  playHistoryMessage(messageId, options = {}, userCallback = null) {
+    if (typeof options === 'function') {
+      userCallback = options;
+      options = {};
+    }
+    const params = Object.assign({}, options, { message_id: messageId });
+    return this.sendChannelCommand('play_history_message', params, userCallback);
+  }
+
+  /**
+   * Stops the playback started by &lt;code>playHistoryMessage&lt;/code>. A playback
+   * that already started ends with &lt;code>incoming_voice_did_stop&lt;/code>; one still
+   * being prepared never starts and its &lt;code>playHistoryMessage&lt;/code> rejects
+   * with &lt;code>'stopped'&lt;/code>.
+   *
+   * @param {function} [userCallback] callback that is fired on success or an error
+   * @return {promise} promise that resolves once the stop is accepted and rejects with
+   *                   &lt;code>'not playing'&lt;/code> when no playback is in flight
+   * @example
+   *
+   session.stopHistoryMessage();
+   **/
+  stopHistoryMessage(userCallback = null) {
+    return this.sendCommandWithCallback('stop_history_message', {}, userCallback);
+  }
+
+  /**
+   * Fetches one stored image from the channel history. The server downloads
+   * it and delivers it like a live one: &lt;code>incoming_image&lt;/code> fires with an
+   * &lt;code>IncomingImage&lt;/code> whose data carries the &lt;code>message_id&lt;/code>, and
+   * the thumbnail and full image follow on that instance.
+   *
+   * @param {Number} messageId the &lt;code>message_id&lt;/code> of an &lt;code>image&lt;/code> entry
+   *                 returned by &lt;code>getHistory&lt;/code>
+   * @param {object} [options] fetch options
+   * @property {Number} [options.since] cursor to re-read the history with when the message is not in the
+   *                    most recent &lt;code>getHistory&lt;/code> result for the channel
+   * @property {String} [options.channel] channel the message belongs to, defaults to the session channel
+   * @param {function} [userCallback] callback that is fired once the fetch is accepted or on an error
+   * @return {promise} promise that resolves with &lt;code>{success, message_id}&lt;/code> just before the
+   *                   &lt;code>incoming_image&lt;/code> event and rejects if it failed. One fetch runs at a
+   *                   time; a second request while one is running fails with &lt;code>'busy'&lt;/code>, an
+   *                   entry that is not an image with &lt;code>'message not playable'&lt;/code>, and one the
+   *                   server no longer holds with &lt;code>'no message'&lt;/code>
+   * @example
+   *
+   session.on('incoming_image', function(image) {
+     image.on('image', function(data) { console.log(image.messageData.message_id, data.length); });
+   });
+   session.getHistoryImage(22710);
+   **/
+  getHistoryImage(messageId, options = {}, userCallback = null) {
+    if (typeof options === 'function') {
+      userCallback = options;
+      options = {};
+    }
+    const params = Object.assign({}, options, { message_id: messageId });
+    return this.sendChannelCommand('get_history_image', params, userCallback);
+  }
+
+  /**
    * Starts sending an image message by creating OutgoingImage instance
    *
    * @param {object} options options for outgoing image.
    * @property {String} for optional username to send this image to
+   * @property {String} username optional username to send a 1:1 image to, in place of a channel
    * @property {Boolean} preview set it to false to automatically send an image without previewing.
    *                              if set to true (default) you will need to call OutgoingImage.send() to send an image
    * @property {File} File object (optional) if provided this file is send as an image with a source 'library'
@@ -782,6 +1176,7 @@ var outgoingMessage = session.startVoiceMessage({
    * @param {object} options options for outgoing text message.
    * @property {String} options.text message text
    * @property {String} [options.for] optional username to send this text message to
+   * @property {String} [options.username] optional username to send a 1:1 text message to, in place of a channel
    *
    * @param {function} [userCallback] callback that is fired on message being send or failed to be sent
    * @return {promise} promise that resolves once session successfully send a text message and rejects if
@@ -791,13 +1186,17 @@ var outgoingMessage = session.startVoiceMessage({
    *   text: 'Hello Zello!',
    *   for: 'username',
    * });
+   * session.sendTextMessage({
+   *   text: 'Come at once',
+   *   username: 'watson',
+   * });
    **/
   sendTextMessage(options = {}, userCallback = null) {
-    return this.sendChannelCommand('send_text_message', options, userCallback);
+    return this.sendMessageCommand('send_text_message', options, userCallback);
   }
 
   sendLocation(options = {}, userCallback = null) {
-    return this.sendChannelCommand('send_location', options, userCallback);
+    return this.sendMessageCommand('send_location', options, userCallback);
   }
 
   /**
@@ -816,13 +1215,7 @@ var outgoingMessage = session.startVoiceMessage({
    session.endDispatchCall(123456789, 'Dispatch');
    **/
   endDispatchCall(callId, channelOrCallback = null, userCallback = null) {
-    let channel;
-    let callback = userCallback;
-    if (Utils.isFunction(channelOrCallback)) {
-      callback = channelOrCallback;
-    } else if (isChannelName(channelOrCallback)) {
-      channel = channelOrCallback;
-    }
+    const {channel, callback} = parseChannelOrCallback(channelOrCallback, userCallback);
     const params = {
       call_id: callId
     };
@@ -830,6 +1223,119 @@ var outgoingMessage = session.startVoiceMessage({
       params.channel = channel;
     }
     return this.sendChannelCommand('end_dispatch_call', params, callback);
+  }
+
+  /**
+   * Retrieves the dispatch calls visible to this session: for a dispatcher,
+   * every pending call plus their own active ones; for a caller, their own.
+   *
+   * @param {String|function} [channelOrCallback] channel to read the queue of, or the completion
+   * callback. A channel name targets that channel instead of the session default.
+   * @param {function} [userCallback] completion callback, used when the first argument is a channel name.
+   * @return {promise} promise that resolves with &lt;code>{success, calls}&lt;/code> where each call is
+   *                   &lt;code>{id, user, status, dispatcher, initiator, messages}&lt;/code> and each message is
+   *                   &lt;code>{message_id, type, author, ts, packet_duration}&lt;/code>; rejects on error.
+   * @example
+   *
+   session.getDispatchCalls().then(function(result) {
+     console.log(result.calls);
+   });
+   session.getDispatchCalls('Dispatch').then(function(result) {
+     console.log(result.calls);
+   });
+   **/
+  getDispatchCalls(channelOrCallback = null, userCallback = null) {
+    const {channel, callback} = parseChannelOrCallback(channelOrCallback, userCallback);
+    const params = {};
+    if (channel) {
+      params.channel = channel;
+    }
+    return this.sendChannelCommand('get_dispatch_calls', params, callback);
+  }
+
+  /**
+   * Takes a pending dispatch call, making this session's user its dispatcher.
+   *
+   * @param {Number} callId the ID of the pending dispatch call to take.
+   * @param {String|function} [channelOrCallback] channel the call lives on, or the completion
+   * callback. A channel name targets that channel instead of the session default.
+   * @param {function} [userCallback] completion callback, used when the second argument is a channel name.
+   * @return {promise} promise that resolves with &lt;code>{success, call}&lt;/code> once the call is taken
+   *                   and rejects if taking it failed. A call another dispatcher already holds
+   *                   fails with error &lt;code>'taken'&lt;/code>, and the response names them in
+   *                   &lt;code>dispatcher&lt;/code>.
+   * @example
+   *
+   session.takeDispatchCall(123456789);
+   session.takeDispatchCall(123456789, 'Dispatch');
+   **/
+  takeDispatchCall(callId, channelOrCallback = null, userCallback = null) {
+    const {channel, callback} = parseChannelOrCallback(channelOrCallback, userCallback);
+    const params = {
+      call_id: callId
+    };
+    if (channel) {
+      params.channel = channel;
+    }
+    return this.sendChannelCommand('take_dispatch_call', params, callback);
+  }
+
+  /**
+   * Plays back one message from a pending or taken dispatch call. The server
+   * downloads the recorded audio and delivers it like any incoming voice
+   * message: &lt;code>incoming_voice_will_start&lt;/code> fires with a message whose
+   * data carries &lt;code>call_id&lt;/code> and &lt;code>message_id&lt;/code>, followed by
+   * the audio and &lt;code>incoming_voice_did_stop&lt;/code>.
+   *
+   * @param {Number} callId the ID of the dispatch call the message belongs to.
+   * @param {Number} messageId the ID of the message to play, from the call's
+   *                 &lt;code>messages&lt;/code> list returned by &lt;code>getDispatchCalls&lt;/code>.
+   * @param {String|function} [channelOrCallback] channel the call lives on, or the completion
+   * callback. A channel name targets that channel instead of the session default.
+   * @param {function} [userCallback] completion callback, used when the third argument is a channel name.
+   * @return {promise} promise that resolves with &lt;code>{success, stream_id}&lt;/code> once playback
+   *                   starts and rejects if it failed. One playback runs at a time per session: a
+   *                   second request while one is running fails with error &lt;code>'busy'&lt;/code>, and
+   *                   a playback cancelled by &lt;code>stopDispatchMessage&lt;/code> before its audio was
+   *                   ready fails with error &lt;code>'stopped'&lt;/code>.
+   * @example
+   *
+   session.playDispatchMessage(123456789, 411);
+   session.playDispatchMessage(123456789, 411, 'Dispatch');
+   **/
+  playDispatchMessage(callId, messageId, channelOrCallback = null, userCallback = null) {
+    const {channel, callback} = parseChannelOrCallback(channelOrCallback, userCallback);
+    const params = {
+      call_id: callId,
+      message_id: messageId
+    };
+    if (channel) {
+      params.channel = channel;
+    }
+    return this.sendChannelCommand('play_dispatch_message', params, callback);
+  }
+
+  /**
+   * Stops the playback started by &lt;code>playDispatchMessage&lt;/code>. A playback
+   * that already started closes with &lt;code>incoming_voice_did_stop&lt;/code>; one
+   * still being prepared never starts, and its play rejects with
+   * &lt;code>'stopped'&lt;/code>.
+   *
+   * @param {function} [userCallback] callback that is fired on the playback stopping or an error.
+   * @return {promise} promise that resolves once the playback is stopped and rejects if there
+   *                   is none in flight (error &lt;code>'not playing'&lt;/code>).
+   * @example
+   *
+   session.stopDispatchMessage();
+   **/
+  stopDispatchMessage(userCallback = null) {
+    // Playback is per-session, not per-channel, so the command carries no
+    // channel and works on a multi-channel session with no default channel.
+    return this.sendCommandWithCallback(
+      'stop_dispatch_message',
+      {},
+      userCallback
+    );
   }
 
   sendCommandWithCallback(command, options, userCallback = null) {
@@ -866,13 +1372,13 @@ module.exports = Session;
 </div>
 
 <nav>
-    <h2><a href="index.html">Home</a></h2><h3>Classes</h3><ul><li><a href="IncomingImage.html">IncomingImage</a></li><li><a href="IncomingMessage.html">IncomingMessage</a></li><li><a href="OutgoingImage.html">OutgoingImage</a></li><li><a href="OutgoingMessage.html">OutgoingMessage</a></li><li><a href="Sdk.html">Sdk</a></li><li><a href="Session.html">Session</a></li></ul><h3>Interfaces</h3><ul><li><a href="Decoder.html">Decoder</a></li><li><a href="Encoder.html">Encoder</a></li><li><a href="Player.html">Player</a></li><li><a href="Recorder.html">Recorder</a></li></ul><h3>Events</h3><ul><li><a href="Decoder.html#event:decode">decode</a></li><li><a href="IncomingImage.html#event:image">image</a></li><li><a href="IncomingImage.html#event:image_thumbnail">image_thumbnail</a></li><li><a href="IncomingMessage.html#event:incoming_voice_data">incoming_voice_data</a></li><li><a href="IncomingMessage.html#event:incoming_voice_data_decoded">incoming_voice_data_decoded</a></li><li><a href="IncomingMessage.html#event:incoming_voice_did_start">incoming_voice_did_start</a></li><li><a href="IncomingMessage.html#event:incoming_voice_did_stop">incoming_voice_did_stop</a></li><li><a href="OutgoingImage.html#event:error">error</a></li><li><a href="OutgoingImage.html#event:image_preview_data">image_preview_data</a></li><li><a href="OutgoingImage.html#event:thumbnail_preview_data">thumbnail_preview_data</a></li><li><a href="OutgoingMessage.html#event:data">data</a></li><li><a href="OutgoingMessage.html#event:data_encoded">data_encoded</a></li><li><a href="Session.html#event:dispatch_call_status">dispatch_call_status</a></li><li><a href="Session.html#event:error">error</a></li><li><a href="Session.html#event:incoming_image">incoming_image</a></li><li><a href="Session.html#event:incoming_location">incoming_location</a></li><li><a href="Session.html#event:incoming_text_message">incoming_text_message</a></li><li><a href="Session.html#event:incoming_voice_data">incoming_voice_data</a></li><li><a href="Session.html#event:incoming_voice_data_decoded">incoming_voice_data_decoded</a></li><li><a href="Session.html#event:incoming_voice_did_start">incoming_voice_did_start</a></li><li><a href="Session.html#event:incoming_voice_did_stop">incoming_voice_did_stop</a></li><li><a href="Session.html#event:incoming_voice_fail_start">incoming_voice_fail_start</a></li><li><a href="Session.html#event:incoming_voice_will_start">incoming_voice_will_start</a></li><li><a href="Session.html#event:outgoing_voice_did_stop">outgoing_voice_did_stop</a></li><li><a href="Session.html#event:session_connect">session_connect</a></li><li><a href="Session.html#event:session_connection_lost">session_connection_lost</a></li><li><a href="Session.html#event:session_disconnect">session_disconnect</a></li><li><a href="Session.html#event:session_fail_connect">session_fail_connect</a></li><li><a href="Session.html#event:session_start_connect">session_start_connect</a></li><li><a href="Session.html#event:status">status</a></li></ul>
+    <h2><a href="index.html">Home</a></h2><h3>Classes</h3><ul><li><a href="IncomingImage.html">IncomingImage</a></li><li><a href="IncomingMessage.html">IncomingMessage</a></li><li><a href="OpusReplayRecorder.html">OpusReplayRecorder</a></li><li><a href="OutgoingImage.html">OutgoingImage</a></li><li><a href="OutgoingMessage.html">OutgoingMessage</a></li><li><a href="PacedReplay.html">PacedReplay</a></li><li><a href="ReplayRecorder.html">ReplayRecorder</a></li><li><a href="Sdk.html">Sdk</a></li><li><a href="Session.html">Session</a></li></ul><h3>Interfaces</h3><ul><li><a href="Decoder.html">Decoder</a></li><li><a href="Encoder.html">Encoder</a></li><li><a href="Player.html">Player</a></li><li><a href="Recorder.html">Recorder</a></li></ul><h3>Events</h3><ul><li><a href="Decoder.html#event:decode">decode</a></li><li><a href="IncomingImage.html#event:image">image</a></li><li><a href="IncomingImage.html#event:image_thumbnail">image_thumbnail</a></li><li><a href="IncomingMessage.html#event:incoming_voice_data">incoming_voice_data</a></li><li><a href="IncomingMessage.html#event:incoming_voice_data_decoded">incoming_voice_data_decoded</a></li><li><a href="IncomingMessage.html#event:incoming_voice_did_start">incoming_voice_did_start</a></li><li><a href="IncomingMessage.html#event:incoming_voice_did_stop">incoming_voice_did_stop</a></li><li><a href="OutgoingImage.html#event:error">error</a></li><li><a href="OutgoingImage.html#event:image_preview_data">image_preview_data</a></li><li><a href="OutgoingImage.html#event:thumbnail_preview_data">thumbnail_preview_data</a></li><li><a href="OutgoingMessage.html#event:data">data</a></li><li><a href="OutgoingMessage.html#event:data_encoded">data_encoded</a></li><li><a href="OutgoingMessage.html#event:replay_progress">replay_progress</a></li><li><a href="OutgoingMessage.html#event:stop_failed">stop_failed</a></li><li><a href="OutgoingMessage.html#event:stopped">stopped</a></li><li><a href="OutgoingMessage.html#event:stream_ended">stream_ended</a></li><li><a href="OutgoingMessage.html#event:stream_failed">stream_failed</a></li><li><a href="OutgoingMessage.html#event:stream_started">stream_started</a></li><li><a href="Session.html#event:dispatch_call_status">dispatch_call_status</a></li><li><a href="Session.html#event:error">error</a></li><li><a href="Session.html#event:incoming_image">incoming_image</a></li><li><a href="Session.html#event:incoming_location">incoming_location</a></li><li><a href="Session.html#event:incoming_text_message">incoming_text_message</a></li><li><a href="Session.html#event:incoming_voice_data">incoming_voice_data</a></li><li><a href="Session.html#event:incoming_voice_data_decoded">incoming_voice_data_decoded</a></li><li><a href="Session.html#event:incoming_voice_did_start">incoming_voice_did_start</a></li><li><a href="Session.html#event:incoming_voice_did_stop">incoming_voice_did_stop</a></li><li><a href="Session.html#event:incoming_voice_fail_start">incoming_voice_fail_start</a></li><li><a href="Session.html#event:incoming_voice_will_start">incoming_voice_will_start</a></li><li><a href="Session.html#event:outgoing_voice_did_stop">outgoing_voice_did_stop</a></li><li><a href="Session.html#event:session_connect">session_connect</a></li><li><a href="Session.html#event:session_connection_lost">session_connection_lost</a></li><li><a href="Session.html#event:session_disconnect">session_disconnect</a></li><li><a href="Session.html#event:session_fail_connect">session_fail_connect</a></li><li><a href="Session.html#event:session_start_connect">session_start_connect</a></li><li><a href="Session.html#event:status">status</a></li><li><a href="Session.html#event:user_profiles">user_profiles</a></li></ul>
 </nav>
 
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc/jsdoc">JSDoc 3.6.10</a> on Sat Oct 10 2026 20:42:36 GMT-0500 (Central Daylight Time)
+    Documentation generated by <a href="https://github.com/jsdoc/jsdoc">JSDoc 4.0.5</a> on Sat Dec 12 2026 15:04:29 GMT-0600 (Central Standard Time)
 </footer>
 
 <script> prettyPrint(); </script>
